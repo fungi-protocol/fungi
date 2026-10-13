@@ -1,6 +1,12 @@
-//! Onion service addresses.
+//! Onion service addresses and keys.
 
-use tor_hscrypto::pk::{HsId, HsIdParseError};
+use std::fmt;
+
+use rand_core::CryptoRng;
+use safelog::DisplayRedacted;
+use tor_hscrypto::pk::{HsId, HsIdKey, HsIdKeypair, HsIdParseError};
+use tor_llcrypto::pk::ed25519;
+use zeroize::Zeroizing;
 
 /// A v3 onion service hostname and a virtual port.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,14 +62,71 @@ impl Addr {
     }
 }
 
+/// The secret key of a v3 onion service. Whoever holds it can publish the
+/// service at its address.
+///
+/// The address follows from the key, so a service published again with the
+/// same key, through any daemon, keeps its address.
+pub struct ServiceKey(HsIdKeypair);
+
+/// Leaves out the key, which lets its holder publish the service.
+impl fmt::Debug for ServiceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServiceKey(..)")
+    }
+}
+
+impl ServiceKey {
+    /// Returns a fresh key drawn from `rng`, which must be unpredictable to
+    /// everyone else.
+    pub fn random(rng: &mut impl CryptoRng) -> Self {
+        let mut seed = Zeroizing::new([0; 32]);
+        rng.fill_bytes(&mut *seed);
+
+        Self::from_seed(&seed)
+    }
+
+    /// Expands the ed25519 secret key `seed` (RFC 8032, section 5.1.5).
+    fn from_seed(seed: &[u8; 32]) -> Self {
+        let keypair = ed25519::Keypair::from_bytes(seed);
+        Self(ed25519::ExpandedKeypair::from(&keypair).into())
+    }
+
+    /// Restores a key from [`ServiceKey::to_bytes`], or from the key blob of a
+    /// Tor `ED25519-V3` service.
+    ///
+    /// Any 64 bytes currently restore some key. The secret scalar is reduced
+    /// modulo the group order, so bytes corrupted in it either restore the
+    /// same key, which [`ServiceKey::to_bytes`] then returns in reduced form,
+    /// or a different service, which comparing [`ServiceKey::host`] with the
+    /// stored address detects. The PRF secret does not affect the address, so
+    /// a corrupted PRF secret goes unnoticed and only changes signature nonces.
+    pub fn from_bytes(bytes: [u8; 64]) -> Option<Self> {
+        ed25519::ExpandedKeypair::from_secret_key_bytes(bytes).map(|key| Self(key.into()))
+    }
+
+    /// Returns the expanded secret key: the 32-byte secret scalar,
+    /// little-endian, then the 32-byte PRF secret. Tor's `ADD_ONION` takes
+    /// the key in this form.
+    pub fn to_bytes(&self) -> [u8; 64] {
+        let key: &ed25519::ExpandedKeypair = self.0.as_ref();
+        key.to_secret_key_bytes()
+    }
+
+    /// Returns the `.onion` hostname of the service.
+    pub fn host(&self) -> String {
+        HsIdKey::from(&self.0).id().display_unredacted().to_string()
+    }
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use data_encoding::BASE32_NOPAD;
+    use data_encoding::{BASE32_NOPAD, BASE64, HEXLOWER};
     use proptest::prelude::*;
-    use safelog::DisplayRedacted;
 
     use super::*;
+    use crate::testing::rng;
 
     /// The hostname of an onion service with any public key.
     fn onion_host() -> impl Strategy<Value = String> {
@@ -188,6 +251,88 @@ mod tests {
             let result = Addr::new(format!("{encoded}{suffix}"), 1);
 
             prop_assert!(matches!(result, Err(InvalidAddr::NotOnion)), "{result:?}");
+        }
+    }
+
+    fn hex<const N: usize>(text: &str) -> [u8; N] {
+        HEXLOWER
+            .decode(text.as_bytes())
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
+    /// RFC 8032, section 7.1, test 1: the secret key and the public key it
+    /// expands to.
+    #[test]
+    fn a_key_publishes_at_the_address_of_its_public_key() {
+        let seed = hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        let public = hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+
+        let key = ServiceKey::from_seed(&seed);
+
+        assert_eq!(
+            key.host(),
+            HsId::from(public).display_unredacted().to_string()
+        );
+    }
+
+    /// A key blob from Tor's own `ADD_ONION` test, and the `ServiceID` Tor
+    /// answers for it. Tor's scalar is not reduced, so restoring it changes
+    /// the bytes but not the address.
+    #[test]
+    fn restores_a_key_generated_by_tor() {
+        let blob = BASE64
+            .decode(b"KLMQ4CLKwlDCHuMPn8j3od33cU5LhnrLNoZh7CWChl3VkYpNAkeP5dGW8xeKR9HxQBWQ/w7Kr12lA/U8Pd/oxw==")
+            .unwrap()
+            .try_into()
+            .unwrap();
+
+        let key = ServiceKey::from_bytes(blob).unwrap();
+
+        assert_eq!(
+            key.host(),
+            "n35etu3yjxrqjpntmfziom5sjwspoydchmelc4xleoy4jk2u4lziz2yd.onion"
+        );
+        assert_ne!(key.to_bytes(), blob);
+    }
+
+    #[test]
+    fn fresh_keys_differ() {
+        let mut rng = rng();
+
+        let first = ServiceKey::random(&mut rng);
+        let second = ServiceKey::random(&mut rng);
+
+        assert_ne!(first.host(), second.host());
+    }
+
+    #[test]
+    fn debug_leaves_out_the_key() {
+        let key = ServiceKey::random(&mut rng());
+
+        assert_eq!(format!("{key:?}"), "ServiceKey(..)");
+    }
+
+    proptest! {
+        #[test]
+        fn a_key_survives_its_bytes(seed in any::<[u8; 32]>()) {
+            let key = ServiceKey::from_seed(&seed);
+
+            let restored = ServiceKey::from_bytes(key.to_bytes()).unwrap();
+
+            prop_assert_eq!(restored.to_bytes(), key.to_bytes());
+            prop_assert_eq!(restored.host(), key.host());
+        }
+
+        #[test]
+        fn any_bytes_keep_their_address(bytes in any::<[u8; 64]>()) {
+            let key = ServiceKey::from_bytes(bytes).unwrap();
+
+            let restored = ServiceKey::from_bytes(key.to_bytes()).unwrap();
+
+            prop_assert_eq!(restored.host(), key.host());
+            prop_assert_eq!(restored.to_bytes(), key.to_bytes());
         }
     }
 }
