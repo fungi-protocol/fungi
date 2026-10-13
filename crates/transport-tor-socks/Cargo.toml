@@ -22,7 +22,10 @@ zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 proptest = "=1.11.0"
-rand = { version = "0.10", default-features = false, features = ["std_rng"] }
+rand = { version = "0.10", default-features = false, features = [
+  "std_rng",
+  "sys_rng",
+] }
 tokio = { version = "1.54", features = ["rt", "test-util", "time"] }
 
 [lints.rust]
