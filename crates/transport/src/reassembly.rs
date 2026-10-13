@@ -4,8 +4,9 @@
 //! be strictly ascending or unique.
 //!
 //! A record whose announced payload length exceeds `N` is rejected as soon as
-//! its header is parsed, without waiting for its payload (and with no
-//! allocation if the header arrived in one slice). At most one `N`-byte heap
+//! its header is parsed (with no allocation if the header arrived in one
+//! slice). Any of its payload bytes already in the input, such as the rest of
+//! a [`State::read_and_resume`] read, are ignored. At most one `N`-byte heap
 //! buffer is allocated per [`State`] and reused across calls: [`State::resume`]
 //! allocates it lazily, on the first header or payload split across input
 //! slices, and [`State::read_and_resume`] on the first read, since it reads
