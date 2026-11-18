@@ -4,6 +4,8 @@ use std::{collections::BTreeMap, ops::Neg};
 
 use super::piecewise_linear::{Coordinate, PiecewiseLinearCurve};
 
+pub(crate) mod comparison;
+
 /// A formal sum of piecewise linear curves with x coordinates of type `X` and y coordinates
 /// of type `Y`. It represents a pointwise sum of the given curves.
 ///
@@ -22,10 +24,11 @@ use super::piecewise_linear::{Coordinate, PiecewiseLinearCurve};
 ///   associated formal sums. At every x coordinate there is always a well defined
 ///   weak ordering. Note that pairwise comparison at a point is not sufficient
 ///   because the relation defined by pairwise comparison is not guaranteed to
-///   respect transitivity.
+///   respect transitivity. See [`comparison::sort_at`].
 /// - For a pair of formal sums $f$ and $g$, a lower bound $\underline{x}$, and a set of
 ///   orderings (a subset of less, equal and greater), solving for the smallest x coordinate
 ///   satisfying $\underline{x} \leq x$ at which the ordering of $f(x)$ and $g(x)$ is in that set.
+///   See [`comparison::first`] (and [`comparison::compare_at`] for a single `x`).
 ///
 /// When adding a curve and its negation (the curve with every y coordinate negated), these
 /// terms cancel. Adding a curve whose negation is already a term in the formal sum removes
