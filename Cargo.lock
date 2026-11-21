@@ -1176,8 +1176,11 @@ dependencies = [
 name = "fungi-messages"
 version = "0.0.0"
 dependencies = [
+ "bitcoin-units",
  "fungi-transport",
  "proptest",
+ "rand 0.10.3",
+ "rand_core 0.10.1",
  "thiserror 2.0.20",
 ]
 
