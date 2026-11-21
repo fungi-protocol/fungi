@@ -1,6 +1,6 @@
 //! Helpers shared by the tests of this crate.
 
-use fungi_transport::tlv::{self, TypedSlice};
+use fungi_transport::tlv::{self, KnownSizeValue, TypedSlice};
 
 /// Encodes `records` as a TLV stream.
 pub(crate) fn encode<'a>(records: impl IntoIterator<Item = (u64, &'a [u8])>) -> Vec<u8> {
@@ -11,6 +11,17 @@ pub(crate) fn encode<'a>(records: impl IntoIterator<Item = (u64, &'a [u8])>) -> 
         .map(|(ty, value)| TypedSlice { ty, value });
 
     tlv::encode(records, &mut out).unwrap();
+
+    out
+}
+
+/// Returns the bytes `value` writes, after checking that they are as many as
+/// it announces.
+pub(crate) fn value_bytes(value: &impl KnownSizeValue) -> Vec<u8> {
+    let mut out = Vec::new();
+    value.write_value(&mut out).unwrap();
+
+    assert_eq!(out.len(), value.value_length());
 
     out
 }
