@@ -10,6 +10,11 @@ use bitcoin::Amount;
 
 #[cfg_attr(
     not(test),
+    expect(dead_code, reason = "the planner will add payoff curves")
+)]
+mod formal_sum;
+#[cfg_attr(
+    not(test),
     expect(dead_code, reason = "payoff curves will be piecewise linear curves")
 )]
 mod piecewise_linear;
