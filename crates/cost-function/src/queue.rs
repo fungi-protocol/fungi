@@ -60,7 +60,8 @@ impl Queue for InMemoryQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::intent::{FixedPaymentInstructions, Outcome, PayoffCurve};
+    use crate::intent::{FixedPaymentInstructions, Outcome};
+    use crate::payoff::PayoffCurve;
     use bitcoin::{Amount, ScriptBuf};
     use std::collections::HashSet;
     use std::time::{Duration, Instant};

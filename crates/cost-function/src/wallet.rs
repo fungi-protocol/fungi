@@ -141,7 +141,8 @@ mod tests {
     use crate::change::OutputWithoutScriptpubkey;
     use crate::change::single_output::SingleOutputChangeSelector;
     use crate::change::tests::DummySPKAssigner;
-    use crate::intent::{FixedPaymentInstructions, Outcome, PayoffCurve};
+    use crate::intent::{FixedPaymentInstructions, Outcome};
+    use crate::payoff::PayoffCurve;
     use crate::queue::InMemoryQueue;
     use crate::selection::random::{RandomSelectionError, RandomSelector};
 

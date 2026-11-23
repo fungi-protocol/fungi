@@ -31,7 +31,8 @@ impl<'a, Q: Queue> DecisionSpace<'a, Q> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::intent::{FixedPaymentInstructions, Intent, Outcome, PayoffCurve};
+    use crate::intent::{FixedPaymentInstructions, Intent, Outcome};
+    use crate::payoff::PayoffCurve;
     use crate::queue::InMemoryQueue;
     use bitcoin::{Amount, ScriptBuf};
     use std::time::Instant;
