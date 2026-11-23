@@ -177,7 +177,8 @@ mod tests {
                 script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
                 amount: Amount::from_sat(sats),
             }),
-            PayoffCurve::new(start, []),
+            PayoffCurve::new(start, [])
+                .expect("every gap is positive and the curve ends within the clock's range"),
         )
     }
 

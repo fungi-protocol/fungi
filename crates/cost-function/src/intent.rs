@@ -72,6 +72,7 @@ mod tests {
                 (Duration::from_secs(1800), Amount::ZERO),
             ],
         )
+        .expect("every gap is positive and the curve ends within the clock's range")
     }
 
     #[test]
