@@ -43,7 +43,7 @@ mod tests {
                 script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
                 amount: Amount::from_sat(sats),
             }),
-            PayoffCurve::new(Instant::now(), vec![]),
+            PayoffCurve::new(Instant::now(), vec![]).unwrap(),
         )
     }
 

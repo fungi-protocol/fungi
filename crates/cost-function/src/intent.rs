@@ -72,6 +72,7 @@ mod tests {
                 (Duration::from_secs(1800), Amount::ZERO),
             ],
         )
+        .unwrap()
     }
 
     #[test]

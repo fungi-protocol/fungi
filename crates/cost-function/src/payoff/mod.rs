@@ -19,17 +19,50 @@ pub struct PayoffCurve {
     breakpoints: Vec<(Duration, Amount)>,
 }
 
+/// Error returned by [`PayoffCurve::new`], with the zero-based `index` of the offending
+/// breakpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoffCurveError {
+    /// The breakpoint at `index` has a [`Duration::ZERO`] gap.
+    ZeroGap { index: usize },
+    /// Adding the gap at `index` overflows [`Instant`].
+    Overflow { index: usize },
+}
+
 impl PayoffCurve {
     /// A curve worth nothing at `start`, each duration afterwards has some amount associated with it.
     /// At start `start` the payoff is [`Amount::ZERO`]. Each breakpoint is specified in terms of
     /// a [`Duration`] from the previous point, and a payoff `Amount` at that point. After the last
     /// breakpoint the payoff curve is continued with a constant function with the same value as
     /// the last breakpoint.
-    pub fn new(start: Instant, breakpoints: impl IntoIterator<Item = (Duration, Amount)>) -> Self {
-        PayoffCurve {
-            start,
-            breakpoints: breakpoints.into_iter().collect(),
+    ///
+    /// Every `Duration` must be non-zero so breakpoint timestamps are strictly
+    /// increasing and the curve is continuous. Because [`Duration`] has 1-nanosecond
+    /// resolution, a step change can be represented with a gap of
+    /// `Duration::from_nanos(1)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PayoffCurveError::ZeroGap`] if any gap is [`Duration::ZERO`], or
+    /// [`PayoffCurveError::Overflow`] if adding a gap overflows [`Instant`].
+    pub fn new(
+        start: Instant,
+        breakpoints: impl IntoIterator<Item = (Duration, Amount)>,
+    ) -> Result<Self, PayoffCurveError> {
+        let breakpoints: Vec<_> = breakpoints.into_iter().collect();
+
+        let mut at = start;
+        for (index, &(gap, _)) in breakpoints.iter().enumerate() {
+            if gap.is_zero() {
+                return Err(PayoffCurveError::ZeroGap { index });
+            }
+
+            at = at
+                .checked_add(gap)
+                .ok_or(PayoffCurveError::Overflow { index })?;
         }
+
+        Ok(PayoffCurve { start, breakpoints })
     }
 
     /// The straight runs between the curve's breakpoints, in order.
@@ -91,15 +124,56 @@ mod tests {
                 (Duration::from_secs(1800), Amount::ZERO),
             ],
         )
+        .unwrap()
     }
 
     /// An intent nobody has decided about yet is worth nothing at every moment, which
     /// needs no breakpoints to say.
     #[test]
     fn a_curve_may_declare_nothing_at_all() {
-        let curve = PayoffCurve::new(Instant::now(), vec![]);
+        let curve = PayoffCurve::new(Instant::now(), vec![]).unwrap();
 
         assert!(curve.breakpoints.is_empty());
+    }
+
+    #[test]
+    fn zero_gap_is_rejected_with_breakpoint_index() {
+        let start = Instant::now();
+
+        assert_eq!(
+            PayoffCurve::new(start, [(Duration::ZERO, Amount::from_sat(100))]),
+            Err(PayoffCurveError::ZeroGap { index: 0 })
+        );
+        assert_eq!(
+            PayoffCurve::new(
+                start,
+                [
+                    (Duration::from_secs(60), Amount::ZERO),
+                    (Duration::ZERO, Amount::from_sat(100)),
+                ],
+            ),
+            Err(PayoffCurveError::ZeroGap { index: 1 })
+        );
+    }
+
+    #[test]
+    fn overflowing_timestamp_is_rejected_with_breakpoint_index() {
+        let start = Instant::now();
+
+        assert_eq!(
+            PayoffCurve::new(start, [(Duration::MAX, Amount::ZERO)]),
+            Err(PayoffCurveError::Overflow { index: 0 })
+        );
+        assert_eq!(
+            PayoffCurve::new(
+                start,
+                [
+                    (Duration::from_secs(60), Amount::ZERO),
+                    (Duration::MAX, Amount::ZERO),
+                ],
+            ),
+            Err(PayoffCurveError::Overflow { index: 1 })
+        );
     }
 
     /// The lines a curve is made of, which is what a caller comparing two curves needs.
@@ -141,7 +215,9 @@ mod tests {
     /// The flat ends run forever, so they are not lines the curve can hand out.
     #[test]
     fn a_curve_without_breakpoints_has_no_lines() {
-        assert_eq!(PayoffCurve::new(Instant::now(), vec![]).lines().count(), 0);
+        let curve = PayoffCurve::new(Instant::now(), vec![]).unwrap();
+
+        assert_eq!(curve.lines().count(), 0);
     }
 
     /// Which end of a line is named first says nothing about the curve it came from.

@@ -76,7 +76,8 @@ mod tests {
             PayoffCurve::new(
                 start,
                 vec![(Duration::from_secs(60), Amount::from_sat(sats))],
-            ),
+            )
+            .unwrap(),
         )
     }
 
