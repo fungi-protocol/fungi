@@ -8,6 +8,14 @@ use std::time::{Duration, SystemTime};
 
 use bitcoin::Amount;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "payoff curves will be piecewise linear curves")
+)]
+mod piecewise_linear;
+
+use piecewise_linear::{Line, Point};
+
 /// What realizing an intent is worth over time, as breakpoints on a piecewise linear
 /// curve.
 ///
@@ -68,43 +76,30 @@ impl PayoffCurve {
     /// Before the first breakpoint the curve is worth nothing, and after the last it
     /// holds that line's end forever. Neither run is bounded, so neither is yielded
     /// here.
-    pub fn lines(&self) -> impl Iterator<Item = Line> + '_ {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "comparisons will take the lines of payoff curves")
+    )]
+    pub(crate) fn lines(&self) -> impl Iterator<Item = Line<SystemTime, Amount>> + '_ {
         let mut point = Point {
-            at: self.start,
-            worth: Amount::ZERO,
+            x: self.start,
+            y: Amount::ZERO,
         };
 
         self.breakpoints.iter().map(move |&(gap, worth)| {
             let next = Point {
-                at: point.at + gap,
-                worth,
+                x: point.x + gap,
+                y: worth,
             };
-            let line = Line(point, next);
+            let line = Line {
+                start: point,
+                end: next,
+            };
 
             point = next;
 
             line
         })
-    }
-}
-
-/// What a curve is worth at one instant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Point {
-    /// When the curve is worth this.
-    at: SystemTime,
-    /// What it is worth then.
-    worth: Amount,
-}
-
-/// A straight run of a curve, from one point to the next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Line(Point, Point);
-
-impl Line {
-    /// The straight run between two points, in whichever order they arrive.
-    pub fn new(a: Point, b: Point) -> Self {
-        if a.at <= b.at { Line(a, b) } else { Line(b, a) }
     }
 }
 
@@ -184,31 +179,21 @@ mod tests {
         let peak = start + Duration::from_secs(1800);
         let over = peak + Duration::from_secs(1800);
 
-        let lines: Vec<Line> = single_peaked(start).lines().collect();
+        let point = |x, y| Point { x, y };
+
+        let lines: Vec<_> = single_peaked(start).lines().collect();
 
         assert_eq!(
             lines,
             [
-                Line(
-                    Point {
-                        at: start,
-                        worth: Amount::ZERO
-                    },
-                    Point {
-                        at: peak,
-                        worth: Amount::from_sat(100_000)
-                    },
-                ),
-                Line(
-                    Point {
-                        at: peak,
-                        worth: Amount::from_sat(100_000)
-                    },
-                    Point {
-                        at: over,
-                        worth: Amount::ZERO
-                    },
-                ),
+                Line {
+                    start: point(start, Amount::ZERO),
+                    end: point(peak, Amount::from_sat(100_000)),
+                },
+                Line {
+                    start: point(peak, Amount::from_sat(100_000)),
+                    end: point(over, Amount::ZERO),
+                },
             ]
         );
     }
@@ -220,21 +205,6 @@ mod tests {
             .expect("every gap is positive and the curve ends within the clock's range");
 
         assert_eq!(curve.lines().count(), 0);
-    }
-
-    /// Which end of a line is named first says nothing about the curve it came from.
-    #[test]
-    fn a_line_runs_from_its_earlier_point_to_its_later_one() {
-        let start = SystemTime::now();
-        let early = Point {
-            at: start,
-            worth: Amount::ZERO,
-        };
-        let late = Point {
-            at: start + Duration::from_secs(60),
-            worth: Amount::from_sat(100),
-        };
-        assert_eq!(Line::new(late, early), Line::new(early, late));
     }
 
     #[test]
