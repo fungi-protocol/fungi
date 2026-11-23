@@ -86,21 +86,6 @@ impl PayoffCurve {
             line
         })
     }
-
-    /// What the intent is worth at `at`.
-    pub fn payoff(&self, at: Instant) -> Amount {
-        let mut worth = Amount::ZERO;
-
-        for line in self.lines() {
-            if at <= line.1.at {
-                return line.interpolate(at);
-            }
-
-            worth = line.1.worth;
-        }
-
-        worth
-    }
 }
 
 /// What a curve is worth at one instant.
@@ -120,24 +105,6 @@ impl Line {
     /// The straight run between two points, in whichever order they arrive.
     pub fn new(a: Point, b: Point) -> Self {
         if a.at <= b.at { Line(a, b) } else { Line(b, a) }
-    }
-
-    /// Where the line sits at `at`, which holds at whichever end `at` lies beyond.
-    pub fn interpolate(&self, at: Instant) -> Amount {
-        let Line(start, end) = *self;
-
-        // Clamp `at` to the span of the line.
-        let at = at.clamp(start.at, end.at);
-
-        let span = end.at.saturating_duration_since(start.at).as_nanos() as i128;
-        if span == 0 {
-            return end.worth;
-        }
-
-        let elapsed = at.saturating_duration_since(start.at).as_nanos() as i128;
-        let climb = i128::from(end.worth.to_sat()) - i128::from(start.worth.to_sat());
-
-        Amount::from_sat((i128::from(start.worth.to_sat()) + climb * elapsed / span) as u64)
     }
 }
 
@@ -210,49 +177,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn payoff_climbs_and_falls_in_a_straight_line_between_breakpoints() {
-        let start = Instant::now();
-        let curve = single_peaked(start);
-
-        assert_eq!(curve.payoff(start), Amount::ZERO);
-        assert_eq!(
-            curve.payoff(start + Duration::from_secs(900)),
-            Amount::from_sat(50_000)
-        );
-        assert_eq!(
-            curve.payoff(start + Duration::from_secs(1800)),
-            Amount::from_sat(100_000)
-        );
-        assert_eq!(
-            curve.payoff(start + Duration::from_secs(2700)),
-            Amount::from_sat(50_000)
-        );
-    }
-
-    /// Both ends hold, so every instant has an answer.
-    #[test]
-    fn payoff_outside_the_curve_holds_the_nearer_end() {
-        let start = Instant::now();
-        let curve = single_peaked(start);
-
-        assert_eq!(curve.payoff(start - Duration::from_secs(600)), Amount::ZERO);
-        assert_eq!(
-            curve.payoff(start + Duration::from_secs(7200)),
-            Amount::ZERO
-        );
-    }
-
-    /// A curve nobody has decided about is worth nothing whenever you ask.
-    #[test]
-    fn a_curve_without_breakpoints_is_worth_nothing() {
-        let start = Instant::now();
-        let curve = PayoffCurve::new(start, vec![])
-            .expect("every gap is positive and the curve ends within the clock's range");
-
-        assert_eq!(curve.payoff(start + Duration::from_secs(600)), Amount::ZERO);
-    }
-
     /// The lines a curve is made of, which is what a caller comparing two curves needs.
     #[test]
     fn a_curve_is_made_of_the_lines_between_its_breakpoints() {
@@ -310,42 +234,7 @@ mod tests {
             at: start + Duration::from_secs(60),
             worth: Amount::from_sat(100),
         };
-        let halfway = start + Duration::from_secs(30);
-
-        assert_eq!(
-            Line::new(early, late).interpolate(halfway),
-            Amount::from_sat(50)
-        );
-        assert_eq!(
-            Line::new(late, early).interpolate(halfway),
-            Amount::from_sat(50)
-        );
-    }
-
-    /// Asking past either end is answered by that end, rather than by running the line
-    /// on to wherever it would have gone.
-    #[test]
-    fn a_line_holds_at_the_end_nearest_what_it_is_asked_about() {
-        let start = Instant::now();
-        let line = Line::new(
-            Point {
-                at: start,
-                worth: Amount::from_sat(100),
-            },
-            Point {
-                at: start + Duration::from_secs(60),
-                worth: Amount::from_sat(200),
-            },
-        );
-
-        assert_eq!(
-            line.interpolate(start - Duration::from_secs(60)),
-            Amount::from_sat(100)
-        );
-        assert_eq!(
-            line.interpolate(start + Duration::from_secs(600)),
-            Amount::from_sat(200)
-        );
+        assert_eq!(Line::new(late, early), Line::new(early, late));
     }
 
     #[test]
