@@ -10,6 +10,7 @@
       fungi-messages = { };
       fungi-transport = { };
       fungi-transport-tor-socks = { };
+      fungi-mailboxes = { };
     };
   };
 }
