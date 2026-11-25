@@ -7,7 +7,7 @@ use crate::wallet::Utxo;
 
 /// One step in constructing a transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Action {
+pub enum Action {
     /// Spend a coin the wallet holds.
     // TODO: nsequence must match wallet preferences and should be consistent across the
     // whole collaborative session.
@@ -25,5 +25,5 @@ pub(crate) enum Action {
 }
 
 /// Actions without a known time of execution
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct UnSequencedActions(pub(crate) Vec<Action>);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnSequencedActions(pub(crate) Vec<Action>);
