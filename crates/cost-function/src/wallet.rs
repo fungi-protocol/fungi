@@ -161,7 +161,7 @@ mod tests {
     use bitcoin::{ScriptBuf, Sequence, Txid, hashes::Hash};
     use rand::{SeedableRng, rngs::StdRng};
     use std::convert::Infallible;
-    use std::time::Instant;
+    use std::time::SystemTime;
 
     fn utxo(vout: u32, sats: u64) -> Utxo {
         Utxo::new(
@@ -171,7 +171,7 @@ mod tests {
         )
     }
 
-    fn intent(start: Instant, sats: u64) -> Intent {
+    fn intent(start: SystemTime, sats: u64) -> Intent {
         Intent::new(
             Outcome::OutputCreation(FixedPaymentInstructions {
                 script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
@@ -192,7 +192,7 @@ mod tests {
     type Plan = PlanResult<RandomSelectionError, Infallible, Infallible>;
 
     fn best_plan(utxos: impl IntoIterator<Item = Utxo>, intents: &[u64]) -> Plan {
-        let start = Instant::now();
+        let start = SystemTime::now();
         let queue = InMemoryQueue::new(intents.iter().map(|&sats| intent(start, sats)));
 
         WalletStateSnapshot::new(DummyUtxoSnapshot(utxos.into_iter().collect()), queue).best_plan(

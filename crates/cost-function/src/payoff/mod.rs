@@ -4,7 +4,7 @@
 //! wallet weighs against intents are curves of the same kind, so the curves live in their
 //! own module.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use bitcoin::Amount;
 
@@ -15,7 +15,7 @@ use bitcoin::Amount;
 /// one before it the curve changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoffCurve {
-    start: Instant,
+    start: SystemTime,
     breakpoints: Vec<(Duration, Amount)>,
 }
 
@@ -26,7 +26,7 @@ pub enum PayoffCurveError {
     /// The breakpoint comes no time after the point before it, which would give one
     /// instant two amounts.
     ZeroGap { index: usize },
-    /// The breakpoint falls beyond what an [`Instant`] can represent.
+    /// The breakpoint falls beyond what a [`SystemTime`] can represent.
     Overflow { index: usize },
 }
 
@@ -42,9 +42,9 @@ impl PayoffCurve {
     /// A step is a line one nanosecond long.
     ///
     /// Fails with a [`PayoffCurveError`] if a gap is zero, or if a breakpoint falls beyond
-    /// what an [`Instant`] can represent.
+    /// what a [`SystemTime`] can represent.
     pub fn new(
-        start: Instant,
+        start: SystemTime,
         breakpoints: impl IntoIterator<Item = (Duration, Amount)>,
     ) -> Result<Self, PayoffCurveError> {
         let breakpoints: Vec<_> = breakpoints.into_iter().collect();
@@ -92,7 +92,7 @@ impl PayoffCurve {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Point {
     /// When the curve is worth this.
-    at: Instant,
+    at: SystemTime,
     /// What it is worth then.
     worth: Amount,
 }
@@ -114,7 +114,7 @@ mod tests {
 
     /// A curve rising to a peak and falling back to nothing: a payment the user gives up
     /// on once the deadline is past.
-    fn single_peaked(start: Instant) -> PayoffCurve {
+    fn single_peaked(start: SystemTime) -> PayoffCurve {
         PayoffCurve::new(
             start,
             vec![
@@ -129,7 +129,7 @@ mod tests {
     /// needs no breakpoints to say.
     #[test]
     fn a_curve_may_declare_nothing_at_all() {
-        let curve = PayoffCurve::new(Instant::now(), vec![])
+        let curve = PayoffCurve::new(SystemTime::now(), vec![])
             .expect("every gap is positive and the curve ends within the clock's range");
 
         assert!(curve.breakpoints.is_empty());
@@ -139,7 +139,7 @@ mod tests {
     /// curve discontinuous.
     #[test]
     fn a_curve_with_two_breakpoints_at_one_instant_is_refused() {
-        let start = Instant::now();
+        let start = SystemTime::now();
 
         assert_eq!(
             PayoffCurve::new(start, [(Duration::ZERO, Amount::from_sat(100))]),
@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn a_curve_whose_end_the_clock_cannot_represent_is_refused() {
-        let start = Instant::now();
+        let start = SystemTime::now();
 
         assert_eq!(
             PayoffCurve::new(start, [(Duration::MAX, Amount::ZERO)]),
@@ -180,7 +180,7 @@ mod tests {
     /// The lines a curve is made of, which is what a caller comparing two curves needs.
     #[test]
     fn a_curve_is_made_of_the_lines_between_its_breakpoints() {
-        let start = Instant::now();
+        let start = SystemTime::now();
         let peak = start + Duration::from_secs(1800);
         let over = peak + Duration::from_secs(1800);
 
@@ -216,7 +216,7 @@ mod tests {
     /// The flat ends run forever, so they are not lines the curve can hand out.
     #[test]
     fn a_curve_without_breakpoints_has_no_lines() {
-        let curve = PayoffCurve::new(Instant::now(), vec![])
+        let curve = PayoffCurve::new(SystemTime::now(), vec![])
             .expect("every gap is positive and the curve ends within the clock's range");
 
         assert_eq!(curve.lines().count(), 0);
@@ -225,7 +225,7 @@ mod tests {
     /// Which end of a line is named first says nothing about the curve it came from.
     #[test]
     fn a_line_runs_from_its_earlier_point_to_its_later_one() {
-        let start = Instant::now();
+        let start = SystemTime::now();
         let early = Point {
             at: start,
             worth: Amount::ZERO,
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn breakpoints_are_spaced_from_the_one_before_them() {
-        let start = Instant::now();
+        let start = SystemTime::now();
         let curve = single_peaked(start);
 
         assert_eq!(

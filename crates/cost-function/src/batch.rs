@@ -15,9 +15,9 @@ mod tests {
     use crate::payoff::PayoffCurve;
     use crate::queue::{InMemoryQueue, Queue};
     use bitcoin::{Amount, ScriptBuf};
-    use std::time::Instant;
+    use std::time::SystemTime;
 
-    fn intent(start: Instant, sats: u64) -> Intent {
+    fn intent(start: SystemTime, sats: u64) -> Intent {
         Intent::new(
             Outcome::OutputCreation(FixedPaymentInstructions {
                 script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
@@ -30,7 +30,7 @@ mod tests {
 
     #[test]
     fn a_batch_names_intents_by_their_queue_ids() {
-        let start = Instant::now();
+        let start = SystemTime::now();
         let mut queue = InMemoryQueue::new([]);
         let first = queue.push(intent(start, 1));
         let second = queue.push(intent(start, 2));
