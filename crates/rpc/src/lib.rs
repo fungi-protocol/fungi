@@ -3,6 +3,8 @@
 
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use capnp::message::ReaderOptions;
@@ -19,6 +21,14 @@ pub mod rpc_capnp {
 }
 
 use rpc_capnp::rpc;
+
+/// Where `fungid` listens unless told otherwise: `fungi/fungid.sock` under `runtime_dir`, the
+/// value of `$XDG_RUNTIME_DIR`. `None` if `runtime_dir` is unset or empty.
+pub fn default_socket_path(runtime_dir: Option<OsString>) -> Option<PathBuf> {
+    runtime_dir
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| PathBuf::from(dir).join("fungi").join("fungid.sock"))
+}
 
 /// The daemon at the other end of `stream`, and the local task running the connection, so call
 /// this inside a [`tokio::task::LocalSet`]. The task ends with the connection's result, or a
@@ -65,7 +75,7 @@ where
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use rpc_capnp::intent;
+    use rpc_capnp::on_chain_operation;
     use std::cell::Cell;
     use tokio::io::duplex;
     use tokio::task::{LocalSet, spawn_local};
@@ -81,12 +91,18 @@ mod tests {
             params: rpc::AddIntentParams,
             mut results: rpc::AddIntentResults,
         ) -> Result<(), capnp::Error> {
-            let params = params.get()?;
-            if params.get_amount_sat() == 0 {
-                return Err(capnp::Error::failed("amount must be at least 1 sat".into()));
+            let operation = params.get()?.get_operation()?;
+            let outputs = operation.get_created_outputs()?;
+            if outputs.is_empty() {
+                return Err(capnp::Error::failed(
+                    "an operation must create an output".into(),
+                ));
             }
-            assert_eq!(params.get_address()?.to_str()?, "bcrt1q");
-            results.get().set_id(params.get_amount_sat() / 100);
+            let input = operation.get_spent_inputs()?.get(0);
+            assert_eq!(input.get_txid()?, [0xab; 32]);
+            assert_eq!(input.get_vout(), 3);
+            assert_eq!(outputs.get(0).get_script_pubkey()?, [0x51]);
+            results.get().set_id(outputs.get(0).get_amount_sat() / 100);
             Ok(())
         }
 
@@ -95,10 +111,9 @@ mod tests {
             _: rpc::ListIntentsParams,
             mut results: rpc::ListIntentsResults,
         ) -> Result<(), capnp::Error> {
-            let mut intent: intent::Builder = results.get().init_intents(1).get(0);
+            let mut intent = results.get().init_intents(1).get(0);
             intent.set_id(7);
-            intent.set_script_pubkey(&[0x51]);
-            intent.set_amount_sat(1_000);
+            fill(intent.init_operation(), 1_000);
             Ok(())
         }
 
@@ -110,6 +125,16 @@ mod tests {
             self.shutdowns.set(self.shutdowns.get() + 1);
             Ok(())
         }
+    }
+
+    /// Spend outpoint `ab..ab:3` and pay `amount_sat` to `OP_TRUE`.
+    fn fill(mut operation: on_chain_operation::Builder, amount_sat: u64) {
+        let mut input = operation.reborrow().init_spent_inputs(1).get(0);
+        input.set_txid(&[0xab; 32]);
+        input.set_vout(3);
+        let mut output = operation.init_created_outputs(1).get(0);
+        output.set_script_pubkey(&[0x51]);
+        output.set_amount_sat(amount_sat);
     }
 
     /// A client of a [`FakeDaemon`] at the other end of an in-memory duplex stream.
@@ -124,6 +149,20 @@ mod tests {
         client
     }
 
+    #[test]
+    fn the_default_socket_is_under_the_runtime_dir() {
+        assert_eq!(
+            default_socket_path(Some("/run/user/1000".into())),
+            Some(PathBuf::from("/run/user/1000/fungi/fungid.sock"))
+        );
+    }
+
+    #[test]
+    fn there_is_no_default_socket_without_a_runtime_dir() {
+        assert_eq!(default_socket_path(None), None);
+        assert_eq!(default_socket_path(Some("".into())), None);
+    }
+
     #[tokio::test]
     async fn calls_reach_the_daemon_and_carry_its_answers_back() {
         LocalSet::new()
@@ -132,8 +171,7 @@ mod tests {
                 let daemon = fake_daemon(shutdowns.clone());
 
                 let mut request = daemon.add_intent_request();
-                request.get().set_address("bcrt1q");
-                request.get().set_amount_sat(700);
+                fill(request.get().init_operation(), 700);
                 let response = request.send().promise.await.unwrap();
                 assert_eq!(response.get().unwrap().get_id(), 7);
 
@@ -142,8 +180,13 @@ mod tests {
                 assert_eq!(intents.len(), 1);
                 let intent = intents.get(0);
                 assert_eq!(intent.get_id(), 7);
-                assert_eq!(intent.get_script_pubkey().unwrap(), [0x51]);
-                assert_eq!(intent.get_amount_sat(), 1_000);
+                let operation = intent.get_operation().unwrap();
+                let input = operation.get_spent_inputs().unwrap().get(0);
+                assert_eq!(input.get_txid().unwrap(), [0xab; 32]);
+                assert_eq!(input.get_vout(), 3);
+                let output = operation.get_created_outputs().unwrap().get(0);
+                assert_eq!(output.get_script_pubkey().unwrap(), [0x51]);
+                assert_eq!(output.get_amount_sat(), 1_000);
 
                 daemon.shutdown_request().send().promise.await.unwrap();
                 assert_eq!(shutdowns.get(), 1);
@@ -158,12 +201,13 @@ mod tests {
                 let daemon = fake_daemon(Default::default());
 
                 let mut request = daemon.add_intent_request();
-                request.get().set_address("bcrt1q");
+                request.get().init_operation();
                 let Err(err) = request.send().promise.await else {
-                    panic!("a zero amount is refused");
+                    panic!("an operation creating nothing is refused");
                 };
                 assert!(
-                    err.to_string().contains("amount must be at least 1 sat"),
+                    err.to_string()
+                        .contains("an operation must create an output"),
                     "{err}"
                 );
             })
