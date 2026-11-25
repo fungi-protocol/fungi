@@ -6,7 +6,7 @@ use crate::{
 };
 
 /// Returns the whole surplus as one change output.
-pub(crate) struct SingleOutputChangeSelector;
+pub struct SingleOutputChangeSelector;
 
 impl ChangeSelector for SingleOutputChangeSelector {
     fn select(&self, request: &InputSelection) -> Result<ChangeSelection, Self::Error> {

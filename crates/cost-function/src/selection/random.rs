@@ -8,16 +8,16 @@ use crate::blockspace::KnowsWeight;
 use crate::wallet::Utxo;
 
 /// Funds a request with the coins on offer, taken in random order.
-pub(crate) struct RandomSelector;
+pub struct RandomSelector;
 
 impl CoinSelector for RandomSelector {
     type Error = RandomSelectionError;
 
-    /// Shuffles [`FundingRequest::available`] and takes coins in that order until their
+    /// Shuffles `FundingRequest::available` and takes coins in that order until their
     /// effective value covers the deficit.
     ///
-    /// The deficit is the effective cost of [`FundingRequest::outputs`] and the fee for
-    /// [`TX_OVERHEAD`]. The surplus is what the selection's effective value leaves over
+    /// The deficit is the effective cost of `FundingRequest::outputs` and the fee for
+    /// `TX_OVERHEAD`. The surplus is what the selection's effective value leaves over
     /// the deficit.
     ///
     /// # Panics
@@ -72,7 +72,7 @@ fn worth<'a>(coins: impl Iterator<Item = &'a Utxo>, feerate: FeeRate) -> SignedA
 
 /// Why a [`RandomSelector`] could not fund a request.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum RandomSelectionError {
+pub enum RandomSelectionError {
     /// The coins on offer don't cover the deficit.
     NoCombinationCovers,
 }
