@@ -53,7 +53,7 @@ impl Intent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, SystemTime};
 
     fn request() -> FixedPaymentInstructions {
         FixedPaymentInstructions {
@@ -64,7 +64,7 @@ mod tests {
 
     /// A curve rising to a peak and falling back to nothing: a payment the user gives up
     /// on once the deadline is past.
-    fn single_peaked(start: Instant) -> PayoffCurve {
+    fn single_peaked(start: SystemTime) -> PayoffCurve {
         PayoffCurve::new(
             start,
             vec![
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn an_intent_keeps_its_outcome_and_payoff_curve() {
-        let start = Instant::now();
+        let start = SystemTime::now();
         let intent = Intent::new(Outcome::OutputCreation(request()), single_peaked(start));
 
         assert_eq!(intent.inner, Outcome::OutputCreation(request()));

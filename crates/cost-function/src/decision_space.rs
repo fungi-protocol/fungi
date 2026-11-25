@@ -35,7 +35,7 @@ mod tests {
     use crate::payoff::PayoffCurve;
     use crate::queue::InMemoryQueue;
     use bitcoin::{Amount, ScriptBuf};
-    use std::time::Instant;
+    use std::time::SystemTime;
 
     fn intent(sats: u64) -> Intent {
         Intent::new(
@@ -43,7 +43,7 @@ mod tests {
                 script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
                 amount: Amount::from_sat(sats),
             }),
-            PayoffCurve::new(Instant::now(), vec![]).unwrap(),
+            PayoffCurve::new(SystemTime::now(), vec![]).unwrap(),
         )
     }
 

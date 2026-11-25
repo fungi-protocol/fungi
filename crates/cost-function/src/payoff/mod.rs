@@ -4,7 +4,7 @@
 //! [`Intent`](crate::intent::Intent) and time-dependent privacy terms—are modeled as
 //! piecewise linear functions of time.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use bitcoin::Amount;
 
@@ -15,7 +15,7 @@ use bitcoin::Amount;
 /// one before it the curve changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoffCurve {
-    start: Instant,
+    start: SystemTime,
     breakpoints: Vec<(Duration, Amount)>,
 }
 
@@ -25,7 +25,7 @@ pub struct PayoffCurve {
 pub enum PayoffCurveError {
     /// The breakpoint at `index` has a [`Duration::ZERO`] gap.
     ZeroGap { index: usize },
-    /// Adding the gap at `index` overflows [`Instant`].
+    /// Adding the gap at `index` overflows [`SystemTime`].
     Overflow { index: usize },
 }
 
@@ -44,9 +44,9 @@ impl PayoffCurve {
     /// # Errors
     ///
     /// Returns [`PayoffCurveError::ZeroGap`] if any gap is [`Duration::ZERO`], or
-    /// [`PayoffCurveError::Overflow`] if adding a gap overflows [`Instant`].
+    /// [`PayoffCurveError::Overflow`] if adding a gap overflows [`SystemTime`].
     pub fn new(
-        start: Instant,
+        start: SystemTime,
         breakpoints: impl IntoIterator<Item = (Duration, Amount)>,
     ) -> Result<Self, PayoffCurveError> {
         let breakpoints: Vec<_> = breakpoints.into_iter().collect();
@@ -94,7 +94,7 @@ impl PayoffCurve {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Point {
     /// When the curve is worth this.
-    at: Instant,
+    at: SystemTime,
     /// What it is worth then.
     worth: Amount,
 }
@@ -116,7 +116,7 @@ mod tests {
 
     /// A curve rising to a peak and falling back to nothing: a payment the user gives up
     /// on once the deadline is past.
-    fn single_peaked(start: Instant) -> PayoffCurve {
+    fn single_peaked(start: SystemTime) -> PayoffCurve {
         PayoffCurve::new(
             start,
             vec![
@@ -131,14 +131,14 @@ mod tests {
     /// needs no breakpoints to say.
     #[test]
     fn a_curve_may_declare_nothing_at_all() {
-        let curve = PayoffCurve::new(Instant::now(), vec![]).unwrap();
+        let curve = PayoffCurve::new(SystemTime::now(), vec![]).unwrap();
 
         assert!(curve.breakpoints.is_empty());
     }
 
     #[test]
     fn zero_gap_is_rejected_with_breakpoint_index() {
-        let start = Instant::now();
+        let start = SystemTime::now();
 
         assert_eq!(
             PayoffCurve::new(start, [(Duration::ZERO, Amount::from_sat(100))]),
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn overflowing_timestamp_is_rejected_with_breakpoint_index() {
-        let start = Instant::now();
+        let start = SystemTime::now();
 
         assert_eq!(
             PayoffCurve::new(start, [(Duration::MAX, Amount::ZERO)]),
@@ -179,7 +179,7 @@ mod tests {
     /// The lines a curve is made of, which is what a caller comparing two curves needs.
     #[test]
     fn a_curve_is_made_of_the_lines_between_its_breakpoints() {
-        let start = Instant::now();
+        let start = SystemTime::now();
         let peak = start + Duration::from_secs(1800);
         let over = peak + Duration::from_secs(1800);
 
@@ -215,7 +215,7 @@ mod tests {
     /// The flat ends run forever, so they are not lines the curve can hand out.
     #[test]
     fn a_curve_without_breakpoints_has_no_lines() {
-        let curve = PayoffCurve::new(Instant::now(), vec![]).unwrap();
+        let curve = PayoffCurve::new(SystemTime::now(), vec![]).unwrap();
 
         assert_eq!(curve.lines().count(), 0);
     }
@@ -223,7 +223,7 @@ mod tests {
     /// Which end of a line is named first says nothing about the curve it came from.
     #[test]
     fn a_line_runs_from_its_earlier_point_to_its_later_one() {
-        let start = Instant::now();
+        let start = SystemTime::now();
         let early = Point {
             at: start,
             worth: Amount::ZERO,
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn breakpoints_are_spaced_from_the_one_before_them() {
-        let start = Instant::now();
+        let start = SystemTime::now();
         let curve = single_peaked(start);
 
         assert_eq!(
