@@ -4,8 +4,22 @@ description = "P2P datagram channel abstraction for the Fungi protocol"
 version.workspace = true
 edition.workspace = true
 
+[features]
+tokio = ["dep:tokio"]
+
+[dependencies]
+thiserror = "2"
+tokio = { version = "1", features = ["io-util"], optional = true }
+
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+proptest = "=1.11.0"
+tokio = { version = "1", features = [
+  "io-util",
+  "macros",
+  "rt",
+  "sync",
+  "time",
+] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }

@@ -1198,6 +1198,8 @@ dependencies = [
 name = "fungi-transport"
 version = "0.0.0"
 dependencies = [
+ "proptest",
+ "thiserror 2.0.20",
  "tokio",
 ]
 
