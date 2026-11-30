@@ -45,10 +45,9 @@ pub struct Sequence {
     secret: [u8; 32],
 }
 
-/// One mailbox of a sequence: its index, its ID, and the key that seals and
-/// opens its payload.
+/// Mailboxes are identified by their `MailboxId` and the payloads that they
+/// might contain are encrypted using the `Key`.
 pub struct Mailbox {
-    index: u64,
     id: MailboxId,
     key: Key,
 }
@@ -67,7 +66,6 @@ impl Sequence {
     pub fn mailbox(&self, index: u64) -> Mailbox {
         let secret = derive_mailbox_secret(&self.secret, index);
         Mailbox {
-            index,
             id: secret.id(),
             key: secret.key(),
         }
@@ -82,9 +80,9 @@ impl Mailbox {
 
     /// Encrypt `records` for this mailbox, followed by padding.
     ///
-    /// The mailbox index is the AAD, so a payload does not decrypt when
-    /// served at another mailbox of the sequence. Records of
-    /// [`PADDING_TYPE`] are dropped by [`open`](Self::open).
+    /// Each mailbox has its own key, so a payload does not decrypt when
+    /// served at another mailbox. Records of [`PADDING_TYPE`] are dropped by
+    /// [`open`](Self::open).
     pub fn seal<T: AsRef<[u8]> + Sync>(
         &self,
         records: impl IntoIterator<Item = TypedSlice<T>>,
@@ -101,8 +99,7 @@ impl Mailbox {
         records.copy_from_slice(&stream);
         pad(padding);
 
-        let (sealed_nonce, sealed_tag) =
-            fungi_aead::seal(&self.key, &self.index.to_le_bytes(), plaintext);
+        let (sealed_nonce, sealed_tag) = fungi_aead::seal(&self.key, &[], plaintext);
         nonce.copy_from_slice(&sealed_nonce);
         tag.copy_from_slice(&sealed_tag);
         Ok(payload)
@@ -120,14 +117,7 @@ impl Mailbox {
         let nonce = Nonce::try_from(nonce).expect("split at NONCE_BYTES");
         let tag = Tag::try_from(tag).expect("the rest is TAG_BYTES");
         let mut plaintext = ciphertext.to_vec();
-        fungi_aead::open(
-            &self.key,
-            &self.index.to_le_bytes(),
-            &nonce,
-            &mut plaintext,
-            &tag,
-        )
-        .ok()?;
+        fungi_aead::open(&self.key, &[], &nonce, &mut plaintext, &tag).ok()?;
 
         tlv::Reader::new(&plaintext)
             .filter(|record| !matches!(record, Ok(r) if r.ty == PADDING_TYPE))
@@ -185,8 +175,7 @@ mod tests {
     fn seal_plaintext(mailbox: &Mailbox, start: &[u8]) -> Vec<u8> {
         let mut plaintext = vec![0; PLAINTEXT_BYTES];
         plaintext[..start.len()].copy_from_slice(start);
-        let (nonce, tag) =
-            fungi_aead::seal(&mailbox.key, &mailbox.index.to_le_bytes(), &mut plaintext);
+        let (nonce, tag) = fungi_aead::seal(&mailbox.key, &[], &mut plaintext);
         [nonce.as_slice(), &plaintext, tag.as_slice()].concat()
     }
 

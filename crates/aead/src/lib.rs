@@ -33,9 +33,9 @@ pub type Tag = chacha20poly1305::Tag;
 pub struct Error;
 
 /// Encrypt `message` in place with `key` and return the nonce and the tag.
-/// [`open`] needs the same `aad`. Put the message's position, such as its
-/// mailbox index, in `aad` to bind the message to it. Panics if `message` is
-/// 2^38 - 64 bytes or longer, the XChaCha20Poly1305 limit.
+/// [`open`] needs the same `aad`. If `key` seals more than one message, put
+/// the message's position in `aad` to bind the message to it. Panics if
+/// `message` is 2^38 - 64 bytes or longer, the XChaCha20Poly1305 limit.
 pub fn seal(key: &Key, aad: &[u8], message: &mut [u8]) -> (Nonce, Tag) {
     let nonce = Nonce::generate();
     let tag = XChaCha20Poly1305::new((&key.0).into())
