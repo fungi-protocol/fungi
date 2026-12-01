@@ -29,12 +29,31 @@ use crate::tlv::{self, Error, MAX_HEADER_LEN, TypedSlice};
 ///
 /// `N` limits the payload length and must be at least 18, the length of the
 /// longest TLV header, which [`resume`](State::resume) checks at compile time.
-pub struct State<const N: usize>(Inner<N>);
+#[derive(Default)]
+pub struct State<const N: usize> {
+    /// Prefix of an incomplete header or payload saved from earlier inputs.
+    buffer: Buffer<N>,
+    reading: Reading,
+}
 
-impl<const N: usize> Default for State<N> {
-    fn default() -> Self {
-        Self(Inner::Header(Buffer::default()))
-    }
+/// The part of a record that the next input byte belongs to.
+#[derive(Clone, Copy, Default)]
+enum Reading {
+    #[default]
+    Header,
+    Payload {
+        ty: u64,
+        len: usize,
+    },
+}
+
+/// Where a complete payload is.
+enum Payload<'a> {
+    /// The payload lies within the current input.
+    Input(&'a [u8]),
+    /// The length of a payload that was split across inputs, which the
+    /// buffer starts with.
+    Buffered(usize),
 }
 
 impl<const N: usize> State<N> {
@@ -53,107 +72,87 @@ impl<const N: usize> State<N> {
     /// Checks the state once the stream has ended. Fails with
     /// [`Error::Truncated`] if the stream ended inside a record.
     pub fn end(&self) -> Result<(), Error> {
-        match &self.0 {
-            Inner::Header(Buffer { held: 0, .. }) => Ok(()),
+        match (self.reading, self.buffer.held) {
+            (Reading::Header, 0) => Ok(()),
             _ => Err(Error::Truncated),
         }
     }
 
-    /// Reads one TLV record, or retains its incomplete bytes for the next
-    /// input.
-    fn read<'a>(self, new_input: &mut &'a [u8]) -> Result<Item<ContiguousInput<'a, N>, N>, Error> {
-        match self.0 {
-            // Parse the header of the next record. A complete header moves the
-            // parser to the `Payload` state.
-            Inner::Header(buffer) => {
+    /// Parses the next complete record from `input`, or buffers any trailing
+    /// partial record and returns `None` once `input` is exhausted.
+    fn read<'a>(&mut self, input: &mut &'a [u8]) -> Result<Option<(u64, Payload<'a>)>, Error> {
+        let (ty, len) = match self.reading {
+            Reading::Header => {
                 // `next` calls `read` again after the last record of an input,
                 // so an empty input is how every input ends. Whether the
                 // stream may end here is for `end` to decide.
-                if new_input.is_empty() {
-                    return Ok(Item::Incomplete(Self(Inner::Header(buffer))));
+                if input.is_empty() {
+                    return Ok(None);
                 }
 
                 // A header is two BigSize integers of variable length. If the
                 // buffer is empty, parse the header directly from the input.
                 // Otherwise append input to the buffer, up to `MAX_HEADER_LEN`
                 // bytes in total.
-                let buffered = buffer.held;
-                let (input_slice_or_buffer, _) =
-                    buffer.slice_input(new_input, MAX_HEADER_LEN - buffered);
-
-                let mut parse_input = input_slice_or_buffer.as_ref();
-                let available = parse_input.len();
-                debug_assert!(available > buffered);
-
-                let Some((ty, payload_len)) = tlv::parse_header(&mut parse_input)? else {
-                    *new_input = &[];
-                    return Ok(Item::Incomplete(Self(Inner::Header(
-                        input_slice_or_buffer.into_buffer(),
-                    ))));
+                let held = self.buffer.held;
+                let bytes = &input[..input.len().min(MAX_HEADER_LEN - held)];
+                let mut header = if held == 0 {
+                    bytes
+                } else {
+                    self.buffer.append(bytes)
                 };
 
-                // Advance `new_input` to the first byte of the payload.
-                let header_len = available - parse_input.len();
-                *new_input = &new_input[header_len - buffered..];
+                let available = header.len();
+                let Some((ty, len)) = tlv::parse_header(&mut header)? else {
+                    if held == 0 {
+                        self.buffer.append(bytes);
+                    }
+                    *input = &[];
+                    return Ok(None);
+                };
 
-                // Discard the header and any copied payload bytes. The payload
-                // bytes are still in `new_input`.
-                let buffer = input_slice_or_buffer.clear();
+                // Advance `input` to the first byte of the payload, and
+                // discard the header from the buffer. `held` bytes of the
+                // header came from earlier inputs.
+                let header_len = available - header.len();
+                *input = &input[header_len - held..];
+                self.buffer.held = 0;
 
-                // Transition to the payload state, and resume parsing the record.
-                let len = check_len(payload_len, N)?;
-                Self(Inner::Payload { buffer, ty, len }).read(new_input)
+                let len = check_len(len, N)?;
+                self.reading = Reading::Payload { ty, len };
+                (ty, len)
             }
 
-            // Read the rest of the buffered, incomplete record.
-            Inner::Payload { buffer, ty, len } => {
-                // An empty input is not checked for here, unlike in `Header`:
-                // a payload of length zero is complete without any input.
-                debug_assert!(
-                    len == 0 || buffer.held < len,
-                    "a complete payload must not be suspended"
-                );
+            Reading::Payload { ty, len } => (ty, len),
+        };
 
-                let take = len - buffer.held;
-                let (new_payload_bytes, remaining_input) = buffer.slice_input(new_input, take);
-                // Advance `new_input` past the payload, to the next record's
-                // header, if the input holds any of it.
-                *new_input = remaining_input;
+        let (bytes, rest) = input.split_at(input.len().min(len - self.buffer.held));
+        *input = rest;
 
-                if new_payload_bytes.as_ref().len() == len {
-                    Ok(Item::Record(TypedSlice {
-                        ty,
-                        value: new_payload_bytes,
-                    }))
-                } else {
-                    let buffer = new_payload_bytes.into_buffer();
-                    Ok(Item::Incomplete(Self(Inner::Payload { buffer, ty, len })))
-                }
-            }
+        // A payload of length zero is complete without any input.
+        if self.buffer.held == 0 && bytes.len() == len {
+            self.reading = Reading::Header;
+            return Ok(Some((ty, Payload::Input(bytes))));
         }
+
+        if !bytes.is_empty() {
+            self.buffer.append(bytes);
+        }
+
+        if self.buffer.held < len {
+            return Ok(None);
+        }
+
+        self.reading = Reading::Header;
+        self.buffer.held = 0;
+        Ok(Some((ty, Payload::Buffered(len))))
     }
 
     /// Returns the array, or an empty slice if it is not allocated.
     #[cfg(test)]
     fn array(&self) -> &[u8] {
-        let buffer = match &self.0 {
-            Inner::Header(buffer) | Inner::Payload { buffer, .. } => buffer,
-        };
-
-        buffer.array.as_deref().map_or(&[], |array| &array[..])
+        self.buffer.array.as_deref().map_or(&[], |array| &array[..])
     }
-}
-
-/// Since a TLV record may have an empty value, the `Payload` state might not
-/// advance the input position, but the `Header` state necessarily consumes
-/// additional input.
-enum Inner<const N: usize> {
-    Header(Buffer<N>),
-    Payload {
-        buffer: Buffer<N>,
-        ty: u64,
-        len: usize,
-    },
 }
 
 /// A fixed-size, lazily allocated buffer for incomplete TLV headers or payloads.
@@ -165,6 +164,7 @@ struct Buffer<const N: usize> {
 }
 
 impl<const N: usize> Buffer<N> {
+    /// Appends `bytes`, and returns everything held.
     fn append(&mut self, bytes: &[u8]) -> &[u8] {
         let array = self
             .array
@@ -174,69 +174,6 @@ impl<const N: usize> Buffer<N> {
         self.held += bytes.len();
 
         &array[..self.held]
-    }
-
-    /// Splits up to `take` bytes off `input`, and returns them with the rest of
-    /// `input`. If the buffer already holds part of a record, the bytes are
-    /// appended to it, so the record stays contiguous.
-    fn slice_input(self, input: &[u8], take: usize) -> (ContiguousInput<'_, N>, &[u8]) {
-        let (bytes, remaining_input) = input.split_at(input.len().min(take));
-
-        let mut buffer = self;
-        if buffer.held != 0 {
-            buffer.append(bytes);
-        }
-
-        (ContiguousInput { buffer, bytes }, remaining_input)
-    }
-
-    fn record<'a>(&'a mut self, ty: u64, bytes: &'a [u8]) -> TypedSlice<&'a [u8]> {
-        let held = self.held;
-        self.clear();
-
-        let payload = if held == 0 {
-            bytes
-        } else {
-            &self.array.as_ref().unwrap()[..held]
-        };
-
-        TypedSlice { ty, value: payload }
-    }
-
-    fn clear(&mut self) {
-        self.held = 0;
-    }
-}
-
-/// Contiguous bytes for parsing, borrowed from the input or from the buffer.
-struct ContiguousInput<'a, const N: usize> {
-    buffer: Buffer<N>,
-    bytes: &'a [u8],
-}
-
-impl<const N: usize> AsRef<[u8]> for ContiguousInput<'_, N> {
-    fn as_ref(&self) -> &[u8] {
-        if self.buffer.held == 0 {
-            self.bytes
-        } else {
-            &self.buffer.array.as_ref().unwrap()[..self.buffer.held]
-        }
-    }
-}
-
-impl<const N: usize> ContiguousInput<'_, N> {
-    fn clear(mut self) -> Buffer<N> {
-        self.buffer.clear();
-        self.buffer
-    }
-
-    /// Retains borrowed input before suspending parsing.
-    fn into_buffer(mut self) -> Buffer<N> {
-        if self.buffer.held == 0 && !self.bytes.is_empty() {
-            self.buffer.append(self.bytes);
-        }
-
-        self.buffer
     }
 }
 
@@ -270,20 +207,23 @@ impl<const N: usize> LendingIterator for Records<'_, N> {
         Self: 'b;
 
     fn next(&mut self) -> Option<Self::Item<'_>> {
-        let state = self.state.take()?;
+        let step = self.state.as_mut()?.read(&mut self.input);
 
-        let (ty, input) = match state.read(&mut self.input) {
-            Ok(Item::Record(TypedSlice { ty, value: input })) => (ty, input),
-            Ok(Item::Incomplete(state)) => return Some(Ok(Item::Incomplete(state))),
-            Err(error) => return Some(Err(error)),
+        let (ty, value) = match step {
+            Ok(Some((ty, Payload::Input(value)))) => (ty, value),
+            Ok(Some((ty, Payload::Buffered(len)))) => {
+                let state = self.state.as_ref().expect("read succeeded");
+                let array = state.buffer.array.as_deref().expect("a buffered payload");
+                (ty, &array[..len])
+            }
+            Ok(None) => return self.state.take().map(|state| Ok(Item::Incomplete(state))),
+            Err(error) => {
+                self.state = None;
+                return Some(Err(error));
+            }
         };
 
-        let ContiguousInput { buffer, bytes } = input;
-        let State(Inner::Header(buffer) | Inner::Payload { buffer, .. }) =
-            self.state.insert(State(Inner::Header(buffer)));
-
-        let record = buffer.record(ty, bytes);
-        Some(Ok(Item::Record(record)))
+        Some(Ok(Item::Record(TypedSlice { ty, value })))
     }
 }
 
