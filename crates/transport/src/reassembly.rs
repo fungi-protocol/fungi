@@ -6,14 +6,17 @@
 //! A record whose announced payload length exceeds `N` is rejected as soon as
 //! its header is parsed, before reading its payload (and with no allocation if
 //! the header arrived in one slice). At most one `N`-byte heap buffer is
-//! allocated per [`State`], lazily on the first header or payload split across
-//! input slices, and reused across [`State::resume`] calls.
+//! allocated per [`State`] and reused across calls: [`State::resume`] allocates
+//! it lazily, on the first header or payload split across input slices, and
+//! [`State::read_and_resume`] on the first read, since it reads into it.
 //!
+//! Bytes can be passed to [`State::resume`] as borrowed slices, or read
+//! directly into the buffer and parsed with [`State::read_and_resume`] (or
+//! `async_read_and_resume`, with the `tokio` feature).
 //! If an input ends inside a record, parsing suspends, and resumes with the
-//! next input. A payload that one input holds in full is yielded as a slice of
-//! that input, even if its header began in an earlier input. The bytes of a
-//! payload split across inputs are copied into the buffer, and the payload is
-//! yielded as a slice of the buffer.
+//! next input. A payload that one borrowed input holds in full is yielded as a
+//! slice of that input without allocating, even if its header began in an
+//! earlier input.
 //!
 //! Parsed output is given as the [`Records`] lending iterator, which borrows
 //! the input. Each [`Item::Record`] borrows from the input or the buffer via
@@ -32,7 +35,8 @@ use crate::tlv::{self, Error, MAX_HEADER_LEN, TypedSlice};
 /// buffer is cleared. So `N = 18` still allows 18-byte payloads.
 ///
 /// `N` limits the payload length and must be at least 18, the length of the
-/// longest TLV header, which [`resume`](State::resume) checks at compile time.
+/// longest TLV header, which [`resume`](Self::resume) and
+/// [`read_and_resume`](Self::read_and_resume) check at compile time.
 #[derive(Default)]
 pub struct State<const N: usize> {
     /// Prefix of an incomplete header or payload saved from earlier inputs.
@@ -65,55 +69,173 @@ impl<const N: usize> State<N> {
         }
     }
 
+    /// Allocates the `N`-byte buffer if needed, and returns its unwritten tail
+    /// after any buffered partial record.
+    ///
+    /// Always non-empty, because a suspended partial header is shorter than
+    /// 18 bytes and a suspended partial payload is shorter than `N` bytes.
+    fn buffer(&mut self) -> &mut [u8] {
+        const { assert!(N >= MAX_HEADER_LEN) };
+
+        self.buffer.writable()
+    }
+
+    /// Calls `read` with the free part of the buffer, at most `N` bytes, and
+    /// resumes parsing with the bytes it read. Returns `None` once `read`
+    /// returns 0, leaving the state in `self` for [`end`](Self::end).
+    ///
+    /// The bytes read are kept before parsing starts, so the next read cannot
+    /// overwrite them. If `read` fails, no bytes are buffered and the parse
+    /// state is unchanged (the buffer may have been allocated). Otherwise the
+    /// state moves into the returned [`Records`], and `self` holds the default
+    /// state until the caller stores the one [`Item::Incomplete`] carries.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `read` returns more than the length of the slice it was given.
+    pub fn read_and_resume(
+        &mut self,
+        read: impl FnOnce(&mut [u8]) -> std::io::Result<usize>,
+    ) -> std::io::Result<Option<Records<'static, N>>> {
+        let len = read(self.buffer())?;
+
+        Ok(self.fill_and_resume(len))
+    }
+
+    /// Like [`read_and_resume`](Self::read_and_resume), reading from `reader`.
+    ///
+    /// Cancel safe, provided `reader`'s `read` is: the read is the only await,
+    /// and the parse state changes only after it returns.
+    #[cfg(any(feature = "tokio", test))]
+    pub async fn async_read_and_resume(
+        &mut self,
+        reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    ) -> std::io::Result<Option<Records<'static, N>>> {
+        let len = tokio::io::AsyncReadExt::read(reader, self.buffer()).await?;
+
+        Ok(self.fill_and_resume(len))
+    }
+
+    fn fill_and_resume(&mut self, len: usize) -> Option<Records<'static, N>> {
+        self.buffer.fill(len);
+
+        std::num::NonZeroUsize::new(len).map(|_| std::mem::take(self).resume_buffered())
+    }
+
+    /// Resumes parsing with the bytes read into the buffer since the last
+    /// resume.
+    fn resume_buffered(self) -> Records<'static, N> {
+        Records {
+            input: &[],
+            buffer: self.buffer,
+            reading: Some(self.reading),
+        }
+    }
+
     /// Checks the state once the stream has ended. Fails with
     /// [`Error::Truncated`] if the stream ended inside a record.
     pub fn end(&self) -> Result<(), Error> {
-        match (self.reading, self.buffer.held) {
+        match (self.reading, self.buffer.len()) {
             (Reading::Header, 0) => Ok(()),
             _ => Err(Error::Truncated),
         }
     }
 }
 
-/// A fixed-size, lazily allocated buffer for incomplete TLV headers or payloads.
+/// A fixed-size, lazily allocated buffer for TLV bytes.
 #[derive(Default)]
 struct Buffer<const N: usize> {
     array: Option<Box<[u8; N]>>,
-    /// The number of bytes currently buffered in `array`.
-    held: usize,
+    /// Unparsed bytes in `array` occupy `start..end`. `State` compacts this
+    /// range back to `0..len` before suspending.
+    start: usize,
+    end: usize,
 }
 
 impl<const N: usize> Buffer<N> {
     fn len(&self) -> usize {
-        self.held
+        self.end - self.start
     }
 
     fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.start == self.end
     }
 
-    /// Appends `bytes`, and returns everything held.
+    fn clear(&mut self) {
+        self.start = 0;
+        self.end = 0;
+    }
+
+    /// Allocates `array` if needed, and returns the unwritten tail.
+    fn writable(&mut self) -> &mut [u8] {
+        let array = self
+            .array
+            .get_or_insert_with(|| vec![0; N].into_boxed_slice().try_into().expect("N bytes"));
+
+        &mut array[self.end..]
+    }
+
+    /// Marks `len` bytes written into [`Self::writable`] as buffered.
+    fn fill(&mut self, len: usize) {
+        let unwritten = self
+            .array
+            .as_deref()
+            .map_or(&[][..], |array| &array[self.end..]);
+        assert!(
+            len <= unwritten.len(),
+            "a read returns no more bytes than it was given room for"
+        );
+        self.end += len;
+    }
+
+    /// Appends `bytes`, and returns the unparsed buffered slice.
     fn append(&mut self, bytes: &[u8]) -> &[u8] {
         let array = self
             .array
             .get_or_insert_with(|| vec![0; N].into_boxed_slice().try_into().expect("N bytes"));
 
-        debug_assert!(self.held + bytes.len() <= N);
-        array[self.held..][..bytes.len()].copy_from_slice(bytes);
-        self.held += bytes.len();
+        debug_assert!(self.end + bytes.len() <= N);
+        array[self.end..][..bytes.len()].copy_from_slice(bytes);
+        self.end += bytes.len();
 
-        &array[..self.held]
+        &array[self.start..self.end]
     }
 
-    /// Resets `held` to 0 and returns the buffered slice, retaining the
-    /// allocation.
-    fn take(&mut self) -> &[u8] {
-        let held = std::mem::take(&mut self.held);
+    /// Consumes and returns the next `len` buffered bytes.
+    fn take(&mut self, len: usize) -> &[u8] {
+        let start = self.start;
+        let end = start + len;
+        if end == self.end {
+            self.clear();
+        } else {
+            self.start = end;
+        }
 
         &self
             .array
             .as_deref()
-            .expect("buffer cannot be None if it currently holds more than 0 bytes")[..held]
+            .expect("buffer cannot be None if it currently holds more than 0 bytes")[start..end]
+    }
+
+    /// Shifts any unparsed bytes back to the start of `array`.
+    ///
+    /// `copy_within` does not make parsing quadratic, even if a peer sends one
+    /// byte at a time. A byte read into `array` by `read_and_resume` is moved at
+    /// most once: it is moved only when parsing suspends, as part of the header
+    /// or payload being suspended, which is parsed before `start` advances again.
+    /// A byte copied into `array` by `resume` is never moved, because `resume`
+    /// only buffers the prefix of one header or payload, which starts the array.
+    /// So the bytes moved never exceed the bytes received, and each move is
+    /// shorter than `N` bytes.
+    fn compact(&mut self) {
+        let len = self.len();
+        if self.start != 0
+            && let Some(array) = self.array.as_deref_mut()
+        {
+            array.copy_within(self.start..self.end, 0);
+        }
+        self.start = 0;
+        self.end = len;
     }
 
     #[cfg(test)]
@@ -152,116 +274,102 @@ pub struct Records<'a, const N: usize> {
 impl<const N: usize> Records<'_, N> {
     /// Attempts to parse and validate a TLV header from `self.buffer` + `self.input`.
     ///
-    /// - `Ok(Some((ty, len)))`: `len <= N`, `self.buffer` is empty, and `self.input`
-    ///   is positioned at the first byte of the payload.
+    /// - `Ok(Some((ty, len)))`: `len <= N`, and the header's bytes are consumed
+    ///   from `self.buffer` and `self.input`.
     /// - `Ok(None)`: fewer than a full header's bytes were available; all of
     ///   `self.input` has been appended to `self.buffer` and `self.input` is empty.
     /// - `Err`: a BigSize integer was non-minimal or the announced length exceeded `N`.
     fn read_header(&mut self) -> Result<Option<(u64, usize)>, Error> {
-        // `self.buffer` holds at most `MAX_HEADER_LEN - 1` bytes from an incomplete
-        // header in earlier slices.
         let held = self.buffer.len();
+        let bytes = &self.input[..self.input.len().min(MAX_HEADER_LEN.saturating_sub(held))];
         let mut rest = if held == 0 {
-            self.input
+            bytes
         } else {
-            let copy_len = self.input.len().min(MAX_HEADER_LEN - held);
-            self.buffer.append(&self.input[..copy_len])
+            self.buffer.append(bytes)
         };
 
         let available = rest.len();
         let Some((ty, len)) = tlv::parse_header(&mut rest)? else {
             // `MAX_HEADER_LEN` bytes suffice to finish or reject any header, so
-            // `available < MAX_HEADER_LEN`: if `held > 0`, `copy_len` already copied
-            // all of `self.input`; if `held == 0`, copy it now.
+            // `available < MAX_HEADER_LEN`: if `held > 0`, `bytes` was all of
+            // `self.input` and is already copied; if `held == 0`, copy it now.
             if held == 0 {
-                self.buffer.append(self.input);
+                self.buffer.append(bytes);
             }
             debug_assert_eq!(self.buffer.len(), held + self.input.len());
             self.input = &[];
             return Ok(None);
         };
 
+        // Advance past the header. `held` bytes were already in the
+        // buffer before `bytes` were appended from `self.input`.
         let header_len = available - rest.len();
-        if held == 0 {
-            self.input = &self.input[header_len..];
+        if let Some(from_input) = header_len.checked_sub(held) {
+            self.input = &self.input[from_input..];
+            self.buffer.clear();
         } else {
-            // The `held` buffered bytes alone were incomplete, so the header
-            // consumed all `held` bytes plus `header_len - held` bytes of `self.input`.
-            self.input = &self.input[header_len - held..];
-            self.buffer.held = 0;
+            self.buffer.take(header_len);
         }
 
         Ok(Some((ty, check_len(len, N)?)))
     }
 
-    /// Parses the next complete record from `self.input`, or buffers any
-    /// trailing partial record and yields [`Item::Incomplete`] once
-    /// `self.input` is exhausted.
-    fn read(&mut self, reading: Reading) -> Result<Item<&[u8], N>, Error> {
-        // `self.input` is empty either when `&[]` was passed to `resume`, or
-        // on the `next()` call after the last byte of this input slice was
-        // consumed. Suspend and return `State`; `State::end` checks at EOF
-        // whether a partial record remained buffered.
-        if self.input.is_empty() {
-            return Ok(Item::Incomplete(State {
-                buffer: std::mem::take(&mut self.buffer),
-                reading,
-            }));
-        }
+    fn suspend<T>(&mut self, reading: Reading) -> Item<T, N> {
+        self.buffer.compact();
+        Item::Incomplete(State {
+            buffer: std::mem::take(&mut self.buffer),
+            reading,
+        })
+    }
 
+    /// Parses the next complete record from `self.buffer` and `self.input`. If
+    /// they hold no complete record, moves the partial record, if any, into the
+    /// [`State`] of the yielded [`Item::Incomplete`].
+    fn read(&mut self, reading: Reading) -> Result<Item<&[u8], N>, Error> {
         let (ty, len) = match reading {
-            Reading::Header => match self.read_header()? {
-                Some(header) => header,
-                None => {
-                    return Ok(Item::Incomplete(State {
-                        buffer: std::mem::take(&mut self.buffer),
-                        reading: Reading::Header,
-                    }));
+            Reading::Header => {
+                // `next` calls `read` again after the last record, so an empty
+                // buffer and input is how every chunk ends. Whether the stream
+                // may end here is for `end` to decide.
+                if self.buffer.is_empty() && self.input.is_empty() {
+                    return Ok(self.suspend(reading));
                 }
-            },
+
+                match self.read_header()? {
+                    Some(header) => header,
+                    None => return Ok(self.suspend(Reading::Header)),
+                }
+            }
+
             Reading::Payload { ty, len } => (ty, len),
         };
 
-        let (value_input_bytes, rest) = self
-            .input
-            .split_at(self.input.len().min(len - self.buffer.len()));
-        self.input = rest;
-
-        let available_len = self.buffer.len() + value_input_bytes.len();
-
-        if len == available_len {
-            // If the value is complete, transition the reading
-            // state to expecting a header. `next` took `self.reading`, so
-            // without this the following `next` call would return `None`.
+        // A payload that lies within the input is lent from it, without
+        // allocating. One of length zero is complete without any input, which
+        // is why the input is not checked for being empty here, unlike for a
+        // header.
+        if self.buffer.is_empty()
+            && let Some((value, rest)) = self.input.split_at_checked(len)
+        {
+            self.input = rest;
             self.reading = Some(Reading::Header);
-
-            let value = if !self.buffer.is_empty() {
-                // There is already an incomplete TLV value in the
-                // buffer, so we must copy into the buffer
-                self.buffer.append(value_input_bytes);
-                // And then consume the buffer contents
-                self.buffer.take()
-            } else {
-                value_input_bytes
-            };
-
-            debug_assert!(available_len == value.len());
-
-            // And emit the complete TLV. If the buffer was and still
-            // is empty, then `value` borrows directly from the input.
-            Ok(Item::Record(TypedSlice { ty, value }))
-        } else {
-            // Otherwise, suspend the parser state with the incomplete
-            // value in the buffer.
-            if !value_input_bytes.is_empty() {
-                self.buffer.append(value_input_bytes);
-            }
-            debug_assert!(self.buffer.len() == available_len);
-            Ok(Item::Incomplete(State {
-                buffer: std::mem::take(&mut self.buffer),
-                reading: Reading::Payload { ty, len },
-            }))
+            return Ok(Item::Record(TypedSlice { ty, value }));
         }
+
+        let need = len.saturating_sub(self.buffer.len());
+        let (value_input_bytes, rest) = self.input.split_at(self.input.len().min(need));
+        self.input = rest;
+        if !value_input_bytes.is_empty() {
+            self.buffer.append(value_input_bytes);
+        }
+
+        if self.buffer.len() < len {
+            return Ok(self.suspend(Reading::Payload { ty, len }));
+        }
+
+        self.reading = Some(Reading::Header);
+        let value = self.buffer.take(len);
+        Ok(Item::Record(TypedSlice { ty, value }))
     }
 }
 
@@ -401,6 +509,126 @@ mod tests {
         reassemble_cut_with_limit::<MAX>(bytes, cuts)
     }
 
+    /// Parses `bytes` split at `cuts` by reading each chunk with
+    /// [`State::read_and_resume`], in several reads when a chunk exceeds the
+    /// free part of the buffer.
+    fn reassemble_buffered_cut_with_limit<const N: usize>(
+        bytes: &[u8],
+        cuts: &[usize],
+    ) -> (Owned, Result<(), Error>) {
+        let mut state = State::<N>::default();
+        let mut out = Owned::new();
+        let mut allocated: Option<*const u8> = None;
+        let mut start = 0;
+
+        for end in cuts.iter().copied().chain([bytes.len()]) {
+            let mut remaining = &bytes[start..end];
+            let mut reads = 0..=remaining.len();
+
+            loop {
+                reads.next().expect("reads progress");
+                let writable = state.buffer();
+                assert!(!writable.is_empty(), "writable buffer is never empty");
+                let array_ptr = writable.as_ptr();
+                if let Some(base) = allocated {
+                    assert!(base <= array_ptr && array_ptr < base.wrapping_add(N));
+                }
+
+                let read = |buf: &mut [u8]| std::io::Read::read(&mut remaining, buf);
+                let Some(mut records) = state.read_and_resume(read).unwrap() else {
+                    break;
+                };
+                let mut from_array = Vec::new();
+                let mut steps = 0..=N;
+
+                state = loop {
+                    steps.next().expect("the parse ends");
+
+                    match records
+                        .next()
+                        .expect("ends with the parse state or a failure")
+                    {
+                        Ok(Item::Record(TypedSlice { ty, value: payload })) => {
+                            if !payload.is_empty() {
+                                from_array.push(payload.as_ptr());
+                            }
+                            out.push((ty, payload.to_vec()));
+                        }
+
+                        Ok(Item::Incomplete(state)) => {
+                            assert!(records.next().is_none());
+
+                            break state;
+                        }
+
+                        Err(error) => {
+                            assert!(records.next().is_none());
+
+                            return (out, Err(error));
+                        }
+                    }
+                };
+
+                let array = state.buffer.ptr().expect("allocated by State::buffer");
+                if let Some(base) = allocated {
+                    assert_eq!(array, base, "the array keeps its address");
+                }
+                allocated = Some(array);
+
+                for pointer in from_array {
+                    assert!(array <= pointer && pointer <= array.wrapping_add(N));
+                }
+
+                if remaining.is_empty() {
+                    break;
+                }
+            }
+
+            start = end;
+        }
+
+        (out, state.end())
+    }
+
+    fn reassemble_buffered_cut(bytes: &[u8], cuts: &[usize]) -> (Owned, Result<(), Error>) {
+        reassemble_buffered_cut_with_limit::<MAX>(bytes, cuts)
+    }
+
+    /// Inputs aligned to record boundaries (or even split cleanly between a
+    /// complete header and its complete payload) never allocate the buffer.
+    #[test]
+    fn aligned_inputs_do_not_allocate() {
+        let first = encode([(2, &b"hello"[..])]);
+        let second = encode([(4, &b""[..]), (6, &b"world"[..])]);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&first);
+        bytes.extend_from_slice(&second);
+
+        // Cut both between records (`first.len()`) and right between the first
+        // record's 2-byte header and its 5-byte payload (`2`).
+        for cuts in [&[][..], &[first.len()], &[2, first.len()]] {
+            let mut state = State::<MAX>::default();
+            let mut start = 0;
+
+            for end in cuts.iter().copied().chain([bytes.len()]) {
+                let mut records = state.resume(&bytes[start..end]);
+                let mut steps = 0..=bytes.len();
+                state = loop {
+                    steps.next().expect("the parse ends");
+                    match records.next().expect("ends with state") {
+                        Ok(Item::Record(_)) => {}
+                        Ok(Item::Incomplete(state)) => break state,
+                        Err(error) => panic!("unexpected error: {error}"),
+                    }
+                };
+                assert!(state.buffer.ptr().is_none(), "no buffer allocated");
+                start = end;
+            }
+
+            assert_eq!(state.end(), Ok(()));
+        }
+    }
+
     /// When a header is split across input slices but the payload arrives
     /// contiguously, only the header uses the buffer; the payload borrows from
     /// the second slice. Uses `State::<512>` because a 3-byte BigSize length
@@ -437,8 +665,136 @@ mod tests {
                     reassemble_cut(&bytes, &cuts),
                     (vec![(ty, payload.clone())], Ok(()))
                 );
+                assert_eq!(
+                    reassemble_buffered_cut(&bytes, &cuts),
+                    (vec![(ty, payload.clone())], Ok(()))
+                );
             }
         }
+    }
+
+    /// A full-limit split payload followed in the same chunk by the start of
+    /// another split record resets the buffer cursor before appending the next
+    /// record's prefix.
+    #[test]
+    fn resets_buffer_after_completing_max_payload_before_trailing_record() {
+        let first = vec![7; MAX];
+        let second = vec![9; 4];
+        let bytes = encode([(2, &first[..]), (4, &second[..])]);
+        let first_len = encoded_len(2, &first);
+
+        for cuts in [vec![3, first_len + 1], vec![3, first_len + 3]] {
+            assert_eq!(
+                reassemble_cut(&bytes, &cuts),
+                (vec![(2, first.clone()), (4, second.clone())], Ok(()))
+            );
+            assert_eq!(
+                reassemble_buffered_cut(&bytes, &cuts),
+                (vec![(2, first.clone()), (4, second.clone())], Ok(()))
+            );
+        }
+    }
+
+    /// A read that claims more bytes than it was given room for is refused,
+    /// instead of marking bytes that were never written.
+    #[test]
+    #[should_panic = "no more bytes than it was given room for"]
+    fn read_and_resume_refuses_a_read_that_overstates_its_length() {
+        let _ = State::<MAX>::default().read_and_resume(|buf| Ok(buf.len() + 1));
+    }
+
+    /// A read of zero bytes leaves the state in place, so `end` still sees a
+    /// record that the stream ended inside.
+    #[test]
+    fn an_empty_read_keeps_the_state_for_end() {
+        let mut state = State::<MAX>::default();
+        let Some(mut records) = state
+            .read_and_resume(|buf| Ok(copy_into(buf, &[0x02])))
+            .unwrap()
+        else {
+            panic!("records");
+        };
+        let Some(Ok(Item::Incomplete(suspended))) = records.next() else {
+            panic!("the parse state");
+        };
+        state = suspended;
+
+        assert!(state.read_and_resume(|_| Ok(0)).unwrap().is_none());
+        assert_eq!(state.end(), Err(Error::Truncated));
+    }
+
+    /// A failed read leaves the state in place, so a retry still completes
+    /// the record.
+    #[test]
+    fn a_failed_read_keeps_the_state() {
+        let mut state = State::<MAX>::default();
+        let read = |buf: &mut [u8]| Ok(copy_into(buf, &[0x02, 0x01]));
+        let Some(Ok(Item::Incomplete(suspended))) = state
+            .read_and_resume(read)
+            .unwrap()
+            .expect("records")
+            .next()
+        else {
+            panic!("the parse state");
+        };
+        state = suspended;
+
+        let interrupted = std::io::ErrorKind::Interrupted.into();
+        assert!(state.read_and_resume(|_| Err(interrupted)).is_err());
+
+        let mut records = state
+            .read_and_resume(|buf| Ok(copy_into(buf, b"a")))
+            .unwrap()
+            .expect("records");
+        let Some(Ok(Item::Record(TypedSlice { ty, value }))) = records.next() else {
+            panic!("a record");
+        };
+        assert_eq!((ty, value), (2, &b"a"[..]));
+    }
+
+    /// Copies `bytes` to the start of `buf` and returns their length.
+    fn copy_into(buf: &mut [u8], bytes: &[u8]) -> usize {
+        buf[..bytes.len()].copy_from_slice(bytes);
+        bytes.len()
+    }
+
+    /// Dropping `async_read_and_resume` while it waits, as `select!` does,
+    /// loses no bytes: a later read still completes the record.
+    #[tokio::test]
+    async fn a_canceled_async_read_loses_nothing() {
+        let (mut peer, mut stream) = tokio::io::duplex(64);
+        let mut state = State::<MAX>::default();
+
+        tokio::io::AsyncWriteExt::write_all(&mut peer, &[0x02, 0x05, b'a'])
+            .await
+            .unwrap();
+        let Some(Ok(Item::Incomplete(suspended))) = state
+            .async_read_and_resume(&mut stream)
+            .await
+            .unwrap()
+            .expect("records")
+            .next()
+        else {
+            panic!("the parse state");
+        };
+        state = suspended;
+
+        let waiting = state.async_read_and_resume(&mut stream);
+        let timeout = tokio::time::timeout(std::time::Duration::from_millis(1), waiting);
+        assert!(timeout.await.is_err());
+
+        tokio::io::AsyncWriteExt::write_all(&mut peer, b"bcde")
+            .await
+            .unwrap();
+        let mut records = state
+            .async_read_and_resume(&mut stream)
+            .await
+            .unwrap()
+            .expect("records");
+        let Some(Ok(Item::Record(TypedSlice { ty, value }))) = records.next() else {
+            panic!("a record");
+        };
+        assert_eq!((ty, value), (2, &b"abcde"[..]));
     }
 
     /// A header announcing `len > N` fails with `Error::TooLarge` immediately,
@@ -480,6 +836,7 @@ mod tests {
 
             for cut in 1..bytes.len() {
                 assert_eq!(reassemble_cut(&bytes, &[cut]), expected);
+                assert_eq!(reassemble_buffered_cut(&bytes, &[cut]), expected);
             }
         }
     }
@@ -538,7 +895,8 @@ mod tests {
                 let (parsed, outcome) = reassemble_cut_with_limit::<512>(&bytes, &cuts);
 
                 prop_assert_eq!(&parsed, &records);
-                prop_assert_eq!(outcome, Ok(()));
+                prop_assert_eq!(&outcome, &Ok(()));
+                prop_assert_eq!(reassemble_buffered_cut_with_limit::<512>(&bytes, &cuts), (parsed, outcome));
             }
         }
 
@@ -552,6 +910,7 @@ mod tests {
 
             for cuts in [vec![], pick_cuts(bytes.len(), picks), (1..bytes.len()).collect()] {
                 prop_assert_eq!(reassemble_cut(&bytes, &cuts), expected_until_too_large(&records));
+                prop_assert_eq!(reassemble_buffered_cut(&bytes, &cuts), expected_until_too_large(&records));
             }
         }
 
@@ -573,7 +932,8 @@ mod tests {
                 let (parsed, outcome) = reassemble_cut(bytes, &cuts);
 
                 prop_assert_eq!(&parsed, &records[..inside]);
-                prop_assert_eq!(outcome, Err(Error::Truncated));
+                prop_assert_eq!(&outcome, &Err(Error::Truncated));
+                prop_assert_eq!(reassemble_buffered_cut(bytes, &cuts), (parsed, outcome));
             }
         }
 
@@ -585,7 +945,9 @@ mod tests {
             picks in prop::collection::vec(any::<prop::sample::Index>(), 0..12),
         ) {
             for cuts in [pick_cuts(bytes.len(), picks), (1..bytes.len()).collect()] {
-                prop_assert_eq!(reassemble_cut(&bytes, &cuts), reassemble_cut(&bytes, &[]));
+                let expected = reassemble_cut(&bytes, &[]);
+                prop_assert_eq!(reassemble_cut(&bytes, &cuts), expected.clone());
+                prop_assert_eq!(reassemble_buffered_cut(&bytes, &cuts), expected);
             }
         }
     }
