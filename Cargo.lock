@@ -1210,10 +1210,13 @@ dependencies = [
  "data-encoding",
  "fungi-transport",
  "proptest",
+ "rand 0.10.3",
+ "rand_core 0.10.1",
  "safelog",
  "thiserror 2.0.20",
  "tokio",
  "tor-hscrypto",
+ "tor-socksproto",
 ]
 
 [[package]]
@@ -3229,6 +3232,22 @@ dependencies = [
  "visibility",
  "x25519-dalek 2.0.1",
  "zeroize",
+]
+
+[[package]]
+name = "tor-socksproto"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62d1f5c19f2339b2634556ed35865844276ab889708b482dc351fa18184c5b24"
+dependencies = [
+ "caret",
+ "derive-deftly",
+ "educe",
+ "safelog",
+ "subtle",
+ "thiserror 2.0.20",
+ "tor-bytes",
+ "tor-error",
 ]
 
 [[package]]
