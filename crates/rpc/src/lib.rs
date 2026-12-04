@@ -9,6 +9,7 @@ use capnp::message::ReaderOptions;
 use capnp_rpc::rpc_twoparty_capnp::Side;
 use capnp_rpc::twoparty::VatNetwork;
 use capnp_rpc::{RpcSystem, new_client_from_rc};
+use tokio::io::{AsyncRead, AsyncWrite, duplex};
 use tokio::net::UnixStream;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
@@ -21,7 +22,10 @@ use rpc_capnp::rpc;
 
 /// The daemon at the other end of `stream`. The connection runs as a local task, so call this
 /// inside a [`tokio::task::LocalSet`].
-pub fn connect(stream: UnixStream) -> rpc::Client {
+pub fn connect<S>(stream: S) -> rpc::Client
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let mut rpc_system = rpc_system(stream, Side::Client, None);
     let daemon = rpc_system.bootstrap(Side::Server);
     tokio::task::spawn_local(rpc_system);
@@ -29,24 +33,31 @@ pub fn connect(stream: UnixStream) -> rpc::Client {
 }
 
 /// Serve `daemon` to the client on `stream` until it hangs up.
-pub async fn serve<S: rpc::Server>(stream: UnixStream, daemon: Rc<S>) -> Result<(), capnp::Error> {
-    let daemon: rpc::Client = new_client_from_rc(daemon);
+pub async fn serve<S, D>(stream: S, daemon: Rc<D>) -> Result<(), capnp::Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    D: rpc::Server,
+{
+    let daemon: rpc::Client = capnp_rpc::new_client_from_rc(daemon);
     rpc_system(stream, Side::Server, Some(daemon.client)).await
 }
 
-fn rpc_system(
-    stream: UnixStream,
+fn rpc_system<S>(
+    stream: S,
     side: Side,
     bootstrap: Option<capnp::capability::Client>,
-) -> RpcSystem<Side> {
-    let (read, write) = stream.into_split();
-    let network = VatNetwork::new(
+) -> capnp_rpc::RpcSystem<Side>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (read, write) = tokio::io::split(stream);
+    let network = capnp_rpc::twoparty::VatNetwork::new(
         read.compat(),
         write.compat_write(),
         side,
-        ReaderOptions::new(),
+        capnp::message::ReaderOptions::new(),
     );
-    RpcSystem::new(Box::new(network), bootstrap)
+    capnp_rpc::RpcSystem::new(Box::new(network), bootstrap)
 }
 
 #[cfg(test)]
@@ -55,6 +66,8 @@ mod tests {
     use super::*;
     use rpc_capnp::intent;
     use std::cell::Cell;
+    use std::rc::Rc;
+    use tokio::io::duplex;
     use tokio::task::{LocalSet, spawn_local};
 
     /// Answers every call with fixed values and counts shutdowns.
@@ -99,9 +112,9 @@ mod tests {
         }
     }
 
-    /// A client of a [`FakeDaemon`] at the other end of a socket pair.
-    fn fake_daemon(shutdowns: Rc<Cell<u32>>) -> rpc::Client {
-        let (client, server) = UnixStream::pair().unwrap();
+    /// A client of a [`FakeDaemon`] at the other end of an in-memory duplex stream.
+    fn fake_daemon(shutdowns: Rc<Cell<u32>>) -> rpc_capnp::rpc::Client {
+        let (client, server) = duplex(1024);
         spawn_local(async move {
             serve(server, Rc::new(FakeDaemon { shutdowns }))
                 .await
@@ -112,9 +125,9 @@ mod tests {
 
     #[tokio::test]
     async fn calls_reach_the_daemon_and_carry_its_answers_back() {
-        LocalSet::new()
+        tokio::task::LocalSet::new()
             .run_until(async {
-                let shutdowns = Rc::new(Cell::new(0));
+                let shutdowns = std::rc::Rc::new(Cell::new(0));
                 let daemon = fake_daemon(shutdowns.clone());
 
                 let mut request = daemon.add_intent_request();
@@ -145,6 +158,7 @@ mod tests {
 
                 let mut request = daemon.add_intent_request();
                 request.get().set_address("bcrt1q");
+                request.get().set_amount_sat(0);
                 let Err(err) = request.send().promise.await else {
                     panic!("a zero amount is refused");
                 };
@@ -158,7 +172,7 @@ mod tests {
 
     #[tokio::test]
     async fn serving_ends_when_the_client_hangs_up() {
-        let (client, server) = UnixStream::pair().unwrap();
+        let (client, server) = duplex(1024);
         drop(client);
 
         let shutdowns = Rc::default();
