@@ -31,10 +31,11 @@ impl<'a, Q: Queue> DecisionSpace<'a, Q> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::intent::{FixedPaymentInstructions, Intent, Outcome, PayoffCurve};
+    use crate::intent::{FixedPaymentInstructions, Intent, Outcome};
+    use crate::payoff::PayoffCurve;
     use crate::queue::InMemoryQueue;
     use bitcoin::{Amount, ScriptBuf};
-    use std::time::Instant;
+    use std::time::SystemTime;
 
     fn intent(sats: u64) -> Intent {
         Intent::new(
@@ -42,7 +43,8 @@ mod tests {
                 script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
                 amount: Amount::from_sat(sats),
             }),
-            PayoffCurve::new(Instant::now(), vec![]),
+            PayoffCurve::new(SystemTime::now(), vec![])
+                .expect("every gap is positive and the curve ends within the clock's range"),
         )
     }
 

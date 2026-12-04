@@ -60,13 +60,14 @@ impl Queue for InMemoryQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::intent::{FixedPaymentInstructions, Outcome, PayoffCurve};
+    use crate::intent::{FixedPaymentInstructions, Outcome};
+    use crate::payoff::PayoffCurve;
     use bitcoin::{Amount, ScriptBuf};
     use std::collections::HashSet;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, SystemTime};
 
     /// Built from an explicit `start` so two calls with the same arguments compare equal.
-    fn intent(start: Instant, sats: u64) -> Intent {
+    fn intent(start: SystemTime, sats: u64) -> Intent {
         Intent::new(
             Outcome::OutputCreation(FixedPaymentInstructions {
                 script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
@@ -75,7 +76,8 @@ mod tests {
             PayoffCurve::new(
                 start,
                 vec![(Duration::from_secs(60), Amount::from_sat(sats))],
-            ),
+            )
+            .expect("every gap is positive and the curve ends within the clock's range"),
         )
     }
 
@@ -88,7 +90,7 @@ mod tests {
 
     #[test]
     fn every_intent_is_yielded_under_its_own_id() {
-        let start = Instant::now();
+        let start = SystemTime::now();
         let mut queue = InMemoryQueue::new([intent(start, 1), intent(start, 2)]);
         let pushed = queue.push(intent(start, 3));
 

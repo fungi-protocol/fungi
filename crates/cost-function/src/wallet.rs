@@ -141,7 +141,8 @@ mod tests {
     use crate::change::OutputWithoutScriptpubkey;
     use crate::change::single_output::SingleOutputChangeSelector;
     use crate::change::tests::DummySPKAssigner;
-    use crate::intent::{FixedPaymentInstructions, Outcome, PayoffCurve};
+    use crate::intent::{FixedPaymentInstructions, Outcome};
+    use crate::payoff::PayoffCurve;
     use crate::queue::InMemoryQueue;
     use crate::selection::random::{RandomSelectionError, RandomSelector};
 
@@ -149,7 +150,7 @@ mod tests {
     use bitcoin::{ScriptBuf, Txid, hashes::Hash};
     use rand::{SeedableRng, rngs::StdRng};
     use std::convert::Infallible;
-    use std::time::Instant;
+    use std::time::SystemTime;
 
     fn utxo(vout: u32, sats: u64) -> Utxo {
         Utxo::new(
@@ -159,13 +160,14 @@ mod tests {
         )
     }
 
-    fn intent(start: Instant, sats: u64) -> Intent {
+    fn intent(start: SystemTime, sats: u64) -> Intent {
         Intent::new(
             Outcome::OutputCreation(FixedPaymentInstructions {
                 script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
                 amount: Amount::from_sat(sats),
             }),
-            PayoffCurve::new(start, []),
+            PayoffCurve::new(start, [])
+                .expect("every gap is positive and the curve ends within the clock's range"),
         )
     }
 
@@ -179,7 +181,7 @@ mod tests {
     type Plan = PlanResult<RandomSelectionError, Infallible>;
 
     fn best_plan(utxos: impl IntoIterator<Item = Utxo>, intents: &[u64]) -> Plan {
-        let start = Instant::now();
+        let start = SystemTime::now();
         let queue = InMemoryQueue::new(intents.iter().map(|&sats| intent(start, sats)));
 
         WalletStateSnapshot::new(DummyUtxoSnapshot(utxos.into_iter().collect()), queue).best_plan(
