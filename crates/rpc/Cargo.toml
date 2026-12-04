@@ -1,20 +1,20 @@
 [package]
 name = "fungi-rpc"
-description = "Cap'n Proto schema and client for talking to a daemon over a Unix socket"
+description = "Cap'n Proto schema and client for talking to a daemon over a byte stream"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
 capnp = "0.28"
 capnp-rpc = "0.28"
-tokio = { version = "1", features = ["net", "rt"] }
+tokio = { version = "1", features = ["io-util", "rt"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 
 [build-dependencies]
 capnpc = "0.28"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros"] }
+tokio = { version = "1", features = ["macros", "net"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }

@@ -1,4 +1,4 @@
-//! Cap'n Proto RPC between a daemon and its clients, over a Unix socket. The interface is
+//! Cap'n Proto RPC between a daemon and its clients, over any byte stream. The interface is
 //! `schema/rpc.capnp`.
 
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
@@ -9,7 +9,7 @@ use capnp::message::ReaderOptions;
 use capnp_rpc::rpc_twoparty_capnp::Side;
 use capnp_rpc::twoparty::VatNetwork;
 use capnp_rpc::{RpcSystem, new_client_from_rc};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -21,7 +21,10 @@ use rpc_capnp::rpc;
 
 /// The daemon at the other end of `stream`. The connection runs as a local task, so call this
 /// inside a [`tokio::task::LocalSet`].
-pub fn connect(stream: UnixStream) -> rpc::Client {
+pub fn connect<T>(stream: T) -> rpc::Client
+where
+    T: AsyncRead + AsyncWrite + 'static,
+{
     let mut rpc_system = rpc_system(stream, Side::Client, None);
     let daemon = rpc_system.bootstrap(Side::Server);
     tokio::task::spawn_local(rpc_system);
@@ -29,17 +32,24 @@ pub fn connect(stream: UnixStream) -> rpc::Client {
 }
 
 /// Serve `daemon` to the client on `stream` until it hangs up.
-pub async fn serve<S: rpc::Server>(stream: UnixStream, daemon: Rc<S>) -> Result<(), capnp::Error> {
+pub async fn serve<T, S>(stream: T, daemon: Rc<S>) -> Result<(), capnp::Error>
+where
+    T: AsyncRead + AsyncWrite + 'static,
+    S: rpc::Server,
+{
     let daemon: rpc::Client = new_client_from_rc(daemon);
     rpc_system(stream, Side::Server, Some(daemon.client)).await
 }
 
-fn rpc_system(
-    stream: UnixStream,
+fn rpc_system<T>(
+    stream: T,
     side: Side,
     bootstrap: Option<capnp::capability::Client>,
-) -> RpcSystem<Side> {
-    let (read, write) = stream.into_split();
+) -> RpcSystem<Side>
+where
+    T: AsyncRead + AsyncWrite + 'static,
+{
+    let (read, write) = tokio::io::split(stream);
     let network = VatNetwork::new(
         read.compat(),
         write.compat_write(),
@@ -55,6 +65,7 @@ mod tests {
     use super::*;
     use rpc_capnp::intent;
     use std::cell::Cell;
+    use tokio::net::UnixStream;
     use tokio::task::{LocalSet, spawn_local};
 
     /// Answers every call with fixed values and counts shutdowns.
