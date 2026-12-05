@@ -1,12 +1,13 @@
 //! A message whose [`WireValue`](crate::WireValue) is the TLV stream of its
 //! fields.
 
-/// Defines a message: a struct, its constructor and getters, its message type
-/// as `TLV_TYPE`, its [`WireValue`](crate::WireValue) as a TLV stream of its
-/// fields, and a [`Tlv`](fungi_transport::tlv::Tlv) of `TLV_TYPE`.
+/// Defines a message: a struct, its constructor and getters, a
+/// [`Message`](crate::Message) whose `TYPE` is the message type, its
+/// [`WireValue`](crate::WireValue) as a TLV stream of its fields, and a
+/// [`Tlv`](fungi_transport::tlv::Tlv) of that type.
 ///
-/// The message is written as `type => struct Name`, where `type` is a variant
-/// of a `#[repr(u64)]` enum, and each field once, as `type => name: Type`, so
+/// The message is written as `type => struct Name`, where `type` is a
+/// [`MessageType`](crate::MessageType) variant, and each field once, as `type => name: Type`, so
 /// encoding and decoding cannot disagree on a field's type. The field types
 /// must increase in the order written, which a constant assertion checks at
 /// compile time. Every field is required, and each getter returns a copy, so
@@ -44,9 +45,6 @@ macro_rules! tlv_struct {
         );
 
         impl $name {
-            /// The message type.
-            $vis const TLV_TYPE: u64 = $message_ty as u64;
-
             $vis fn new($($field: $field_ty),+) -> Self {
                 Self { $($field),+ }
             }
@@ -98,9 +96,13 @@ macro_rules! tlv_struct {
             }
         }
 
+        impl $crate::Message for $name {
+            const TYPE: $crate::MessageType = $message_ty;
+        }
+
         impl ::fungi_transport::tlv::Tlv for $name {
             fn value_type(&self) -> u64 {
-                Self::TLV_TYPE
+                <Self as $crate::Message>::TYPE as u64
             }
         }
     };
@@ -131,20 +133,14 @@ mod tests {
 
     use super::increasing;
     use crate::{
-        Amount, DecodableValue, Error, UniqueId, fields,
+        Amount, DecodableValue, Error, Message, MessageType, UniqueId, fields,
         testing::{encode, hex, value_bytes},
     };
-
-    /// The types of the test messages, an enum as the messages' own.
-    #[repr(u64)]
-    enum TestType {
-        Pair = 6,
-    }
 
     tlv_struct! {
         /// A message with two fields.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        TestType::Pair => struct Pair {
+        MessageType::Pair => struct Pair {
             /// The ID.
             0 => id: UniqueId,
             /// The amount.
@@ -158,14 +154,14 @@ mod tests {
 
     fn decode(bytes: &[u8]) -> Result<Pair, Error> {
         Pair::decode(TypedSlice {
-            ty: Pair::TLV_TYPE,
+            ty: Pair::TYPE as u64,
             value: bytes,
         })
     }
 
     #[test]
     fn sets_the_message_type() {
-        assert_eq!(Pair::TLV_TYPE, 6);
+        assert_eq!(Pair::TYPE as u64, 6);
     }
 
     #[test]
