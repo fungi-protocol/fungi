@@ -14,6 +14,7 @@ pub(crate) mod decision_space;
 )]
 pub(crate) mod decision_tree;
 pub mod intent;
+pub mod payoff;
 pub mod plan;
 pub mod queue;
 #[expect(
