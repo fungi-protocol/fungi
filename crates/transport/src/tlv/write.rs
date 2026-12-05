@@ -123,21 +123,79 @@ impl<T: Tlv> From<&T> for TypedSlice<Vec<u8>> {
     }
 }
 
-impl<T: AsRef<[u8]> + Sync> EncodableValue for TypedSlice<T> {
+impl<T: EncodableValue> EncodableValue for TypedSlice<T> {
     async fn async_write_value(&self, out: &mut impl AsyncWriteAll) -> io::Result<()> {
-        out.write_all(self.value.as_ref()).await
+        self.value.async_write_value(out).await
     }
 }
 
-impl<T: AsRef<[u8]> + Sync> KnownSizeValue for TypedSlice<T> {
+impl<T: KnownSizeValue> KnownSizeValue for TypedSlice<T> {
     fn value_length(&self) -> usize {
-        self.value.as_ref().len()
+        self.value.value_length()
     }
 }
 
-impl<T: AsRef<[u8]> + Sync> Tlv for TypedSlice<T> {
+impl<T: EncodableValue> Tlv for TypedSlice<T> {
     fn value_type(&self) -> u64 {
         self.ty
+    }
+}
+
+impl<T: EncodableValue + ?Sized> EncodableValue for &T {
+    fn async_write_value(
+        &self,
+        out: &mut impl AsyncWriteAll,
+    ) -> impl Future<Output = io::Result<()>> + Send {
+        (**self).async_write_value(out)
+    }
+}
+
+impl<T: KnownSizeValue + ?Sized> KnownSizeValue for &T {
+    fn value_length(&self) -> usize {
+        (**self).value_length()
+    }
+}
+
+/// Bytes, written as they are.
+impl EncodableValue for [u8] {
+    async fn async_write_value(&self, out: &mut impl AsyncWriteAll) -> io::Result<()> {
+        out.write_all(self).await
+    }
+}
+
+impl KnownSizeValue for [u8] {
+    fn value_length(&self) -> usize {
+        self.len()
+    }
+}
+
+impl<const N: usize> EncodableValue for [u8; N] {
+    fn async_write_value(
+        &self,
+        out: &mut impl AsyncWriteAll,
+    ) -> impl Future<Output = io::Result<()>> + Send {
+        self.as_slice().async_write_value(out)
+    }
+}
+
+impl<const N: usize> KnownSizeValue for [u8; N] {
+    fn value_length(&self) -> usize {
+        N
+    }
+}
+
+impl EncodableValue for Vec<u8> {
+    fn async_write_value(
+        &self,
+        out: &mut impl AsyncWriteAll,
+    ) -> impl Future<Output = io::Result<()>> + Send {
+        self.as_slice().async_write_value(out)
+    }
+}
+
+impl KnownSizeValue for Vec<u8> {
+    fn value_length(&self) -> usize {
+        self.len()
     }
 }
 

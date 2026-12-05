@@ -33,8 +33,8 @@ pub enum Error {
     Truncated,
 }
 
-/// A TLV record: its type and its value. `T` holds the value, borrowed
-/// (`&[u8]`) or owned (`Vec<u8>`).
+/// A TLV record: its type and its value. `T` holds the value: bytes, borrowed
+/// (`&[u8]`) or owned (`Vec<u8>` or an array), or any [`EncodableValue`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TypedSlice<T> {
     pub ty: u64,
