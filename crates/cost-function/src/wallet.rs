@@ -23,6 +23,11 @@ pub struct Utxo {
 impl Utxo {
     /// `satisfaction_weight` is the weight of the scriptSig and witness that spend this
     /// coin, excluding the outpoint and nsequence.
+    ///
+    /// It includes the witness element count, even for a legacy input, whose empty witness
+    /// still has a 1 WU count in a segwit transaction.
+    /// [`bitcoin::transaction::InputWeightPrediction::weight`] leaves that count out for
+    /// legacy inputs, so add 1 WU to it for those.
     pub fn new(outpoint: OutPoint, value: Amount, satisfaction_weight: Weight) -> Self {
         Utxo {
             outpoint,

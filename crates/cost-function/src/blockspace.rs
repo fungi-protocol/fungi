@@ -73,6 +73,10 @@ mod tests {
         Fixed(Weight::MAX).fee(FeeRate::MAX);
     }
 
+    /// The witness element count of a legacy input in a segwit transaction, which
+    /// [`InputWeightPrediction::weight`] leaves out.
+    const EMPTY_WITNESS: Weight = Weight::from_wu(1);
+
     fn coin(sats: u64, satisfaction_wu: u64) -> Utxo {
         Utxo::new(
             OutPoint::new(Txid::all_zeros(), 0),
@@ -95,14 +99,11 @@ mod tests {
                     .collect::<Vec<_>>(),
             ),
         };
-        // The first input has a witness only if the added one does. Otherwise adding a legacy
-        // input to a segwit transaction also adds its empty witness count, 1 WU that a
-        // satisfaction weight leaves out.
-        let witness_len: &[usize] = if witness_lens.is_empty() { &[] } else { &[64] };
+        // The first input has a witness, so the transaction is segwit.
         let mut tx = Transaction {
             version: Version::TWO,
             lock_time: LockTime::ZERO,
-            input: vec![input(0, witness_len)],
+            input: vec![input(0, &[64])],
             output: vec![],
         };
         let before = tx.weight();
@@ -134,6 +135,13 @@ mod tests {
     }
 
     #[test]
+    fn a_p2pkh_spend_costs_its_input_and_empty_witness() {
+        let satisfaction = InputWeightPrediction::P2PKH_COMPRESSED_MAX.weight() + EMPTY_WITNESS;
+        let coin = coin(100_000, satisfaction.to_wu());
+        assert_eq!(coin.weight(), input_weight(107, &[]));
+    }
+
+    #[test]
     #[should_panic(expected = "satisfaction weight fits in a block")]
     fn a_coin_too_heavy_to_spend_panics() {
         coin(0, u64::MAX).weight();
@@ -158,7 +166,11 @@ mod tests {
             witness_lens in proptest::collection::vec(0..=300usize, 0..=4),
             sat_per_kwu in sane_feerate_sat_kwu(),
         ) {
-            let satisfaction = InputWeightPrediction::new(script_sig_len, &witness_lens).weight();
+            let mut satisfaction =
+                InputWeightPrediction::new(script_sig_len, &witness_lens).weight();
+            if witness_lens.is_empty() {
+                satisfaction += EMPTY_WITNESS;
+            }
             let coin = coin(0, satisfaction.to_wu());
             let weight = input_weight(script_sig_len, &witness_lens);
 

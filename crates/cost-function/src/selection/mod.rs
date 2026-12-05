@@ -6,6 +6,9 @@ use rand::RngCore;
 use crate::wallet::Utxo;
 
 /// Version, locktime, segwit marker and flag, and one-byte input and output counts.
+///
+/// Every transaction is priced including the overhead of segwit fields, even if
+/// all of its inputs are legacy inputs.
 pub(crate) const TX_OVERHEAD: Weight = Weight::from_wu(42);
 
 pub(crate) mod random;
