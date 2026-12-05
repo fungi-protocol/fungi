@@ -7,6 +7,9 @@ permissions:
   actions: read # lets hestia detect evicted cache entries upfront
   contents: read
   code-quality: write
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   validate-commits:
     runs-on: ubuntu-latest
