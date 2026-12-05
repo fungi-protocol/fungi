@@ -8,6 +8,14 @@ use std::time::{Duration, SystemTime};
 
 use bitcoin::Amount;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "payoff curves will be piecewise linear curves")
+)]
+mod piecewise_linear;
+
+use piecewise_linear::{Line, Point};
+
 /// A continuous piecewise linear function from [`SystemTime`] to [`Amount`].
 ///
 /// Payoff is [`Amount::ZERO`] at and before `start`, interpolates linearly from
@@ -71,41 +79,30 @@ impl PayoffCurve {
     /// A curve with `k` breakpoints yields `k` segments. The constant `Amount::ZERO` ray
     /// before `start` and the constant ray after the last breakpoint are unbounded and
     /// are not yielded.
-    pub fn lines(&self) -> impl Iterator<Item = Line> + '_ {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used once PayoffCurve is wired into comparisons")
+    )]
+    pub(crate) fn lines(&self) -> impl Iterator<Item = Line<SystemTime, Amount>> + '_ {
         let mut point = Point {
-            at: self.start,
-            worth: Amount::ZERO,
+            x: self.start,
+            y: Amount::ZERO,
         };
 
         self.breakpoints.iter().map(move |&(gap, worth)| {
             let next = Point {
-                at: point.at + gap,
-                worth,
+                x: point.x + gap,
+                y: worth,
             };
-            let line = Line(point, next);
+            let line = Line {
+                start: point,
+                end: next,
+            };
 
             point = next;
 
             line
         })
-    }
-}
-
-/// A timestamped payoff on a [`PayoffCurve`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Point {
-    at: SystemTime,
-    worth: Amount,
-}
-
-/// A line segment between two points in chronological order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Line(Point, Point);
-
-impl Line {
-    /// Returns the line segment connecting `a` and `b`, ordered from earlier to later.
-    pub fn new(a: Point, b: Point) -> Self {
-        if a.at <= b.at { Line(a, b) } else { Line(b, a) }
     }
 }
 
@@ -178,48 +175,24 @@ mod tests {
         let peak = start + Duration::from_secs(1800);
         let over = peak + Duration::from_secs(1800);
 
+        let point = |x, y| Point { x, y };
+
         let curve = single_peaked(start);
-        let lines: Vec<Line> = curve.lines().collect();
+        let lines: Vec<_> = curve.lines().collect();
 
         assert_eq!(
             lines,
             [
-                Line(
-                    Point {
-                        at: start,
-                        worth: Amount::ZERO,
-                    },
-                    Point {
-                        at: peak,
-                        worth: Amount::from_sat(100_000),
-                    },
-                ),
-                Line(
-                    Point {
-                        at: peak,
-                        worth: Amount::from_sat(100_000),
-                    },
-                    Point {
-                        at: over,
-                        worth: Amount::ZERO,
-                    },
-                ),
+                Line {
+                    start: point(start, Amount::ZERO),
+                    end: point(peak, Amount::from_sat(100_000)),
+                },
+                Line {
+                    start: point(peak, Amount::from_sat(100_000)),
+                    end: point(over, Amount::ZERO),
+                },
             ]
         );
         assert_eq!(curve.clone(), curve);
-    }
-
-    #[test]
-    fn line_new_orders_endpoints_chronologically() {
-        let start = SystemTime::now();
-        let early = Point {
-            at: start,
-            worth: Amount::ZERO,
-        };
-        let late = Point {
-            at: start + Duration::from_secs(60),
-            worth: Amount::from_sat(100),
-        };
-        assert_eq!(Line::new(late, early), Line::new(early, late));
     }
 }
