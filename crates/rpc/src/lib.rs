@@ -10,6 +10,7 @@ use capnp_rpc::rpc_twoparty_capnp::Side;
 use capnp_rpc::twoparty::VatNetwork;
 use capnp_rpc::{RpcSystem, new_client_from_rc};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::task::JoinHandle;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -19,16 +20,17 @@ pub mod rpc_capnp {
 
 use rpc_capnp::rpc;
 
-/// The daemon at the other end of `stream`. The connection runs as a local task, so call this
-/// inside a [`tokio::task::LocalSet`].
-pub fn connect<T>(stream: T) -> rpc::Client
+/// The daemon at the other end of `stream`, and the local task running the connection, so call
+/// this inside a [`tokio::task::LocalSet`]. The task ends with the connection's result, or a
+/// panic, once `stream` closes; dropping the client does not end it.
+pub fn connect<T>(stream: T) -> (rpc::Client, JoinHandle<Result<(), capnp::Error>>)
 where
     T: AsyncRead + AsyncWrite + 'static,
 {
     let mut rpc_system = rpc_system(stream, Side::Client, None);
     let daemon = rpc_system.bootstrap(Side::Server);
-    tokio::task::spawn_local(rpc_system);
-    daemon
+    let join_handle = tokio::task::spawn_local(rpc_system);
+    (daemon, join_handle)
 }
 
 /// Serve `daemon` to the client on `stream` until it hangs up.
@@ -118,7 +120,8 @@ mod tests {
                 .await
                 .unwrap();
         });
-        connect(client)
+        let (client, _) = connect(client);
+        client
     }
 
     #[tokio::test]
