@@ -16,3 +16,8 @@ pub mod plan;
 pub mod queue;
 pub mod selection;
 pub mod wallet;
+
+/// Keeps a public trait implementable only inside this crate.
+mod sealed {
+    pub trait Sealed {}
+}

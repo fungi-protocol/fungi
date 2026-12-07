@@ -10,6 +10,8 @@ use crate::wallet::Utxo;
 /// Funds a request with the coins on offer, taken in random order.
 pub struct RandomSelector;
 
+impl crate::sealed::Sealed for RandomSelector {}
+
 impl CoinSelector for RandomSelector {
     type Error = RandomSelectionError;
 

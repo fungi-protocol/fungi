@@ -11,7 +11,7 @@ use crate::selection::InputSelection;
 pub struct ChangeSelection(Vec<Amount>);
 
 /// Change selection strategy.
-pub trait ChangeSelector {
+pub trait ChangeSelector: crate::sealed::Sealed {
     type Error;
 
     fn select(&self, request: &InputSelection) -> Result<ChangeSelection, Self::Error>;

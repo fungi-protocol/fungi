@@ -32,7 +32,7 @@ pub struct InputSelection {
 }
 
 /// A strategy for selecting coins
-pub trait CoinSelector {
+pub trait CoinSelector: crate::sealed::Sealed {
     type Error;
 
     /// Draws on `rng` for any random choice, so the same seed makes the same selection.
