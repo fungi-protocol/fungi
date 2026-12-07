@@ -65,7 +65,7 @@ mod tests {
     use super::*;
     use rpc_capnp::intent;
     use std::cell::Cell;
-    use tokio::net::UnixStream;
+    use tokio::io::duplex;
     use tokio::task::{LocalSet, spawn_local};
 
     /// Answers every call with fixed values and counts shutdowns.
@@ -110,9 +110,9 @@ mod tests {
         }
     }
 
-    /// A client of a [`FakeDaemon`] at the other end of a socket pair.
+    /// A client of a [`FakeDaemon`] at the other end of an in-memory duplex stream.
     fn fake_daemon(shutdowns: Rc<Cell<u32>>) -> rpc::Client {
-        let (client, server) = UnixStream::pair().unwrap();
+        let (client, server) = duplex(4096);
         spawn_local(async move {
             serve(server, Rc::new(FakeDaemon { shutdowns }))
                 .await
@@ -169,7 +169,7 @@ mod tests {
 
     #[tokio::test]
     async fn serving_ends_when_the_client_hangs_up() {
-        let (client, server) = UnixStream::pair().unwrap();
+        let (client, server) = duplex(4096);
         drop(client);
 
         let shutdowns = Rc::default();

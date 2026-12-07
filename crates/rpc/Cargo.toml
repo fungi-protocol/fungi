@@ -14,7 +14,7 @@ tokio-util = { version = "0.7", features = ["compat"] }
 capnpc = "0.28"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "net"] }
+tokio = { version = "1", features = ["macros"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
