@@ -8,10 +8,10 @@ use crate::selection::InputSelection;
 
 /// The values of the change outputs a `ChangeSelector` decided to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ChangeSelection(Vec<Amount>);
+pub struct ChangeSelection(Vec<Amount>);
 
 /// Change selection strategy.
-pub(crate) trait ChangeSelector {
+pub trait ChangeSelector: crate::sealed::Sealed {
     type Error;
 
     fn select(&self, request: &InputSelection) -> Result<ChangeSelection, Self::Error>;
@@ -21,7 +21,7 @@ pub(crate) trait ChangeSelector {
 ///
 /// Reports what a change output will cost before any scriptpubkey is assigned, so change can
 /// be priced without deriving an address for a transaction that may never be broadcast.
-pub(crate) trait ScriptpubkeyAssigner {
+pub trait ScriptpubkeyAssigner {
     type Error;
     /// Weight a change output adds to a transaction.
     fn output_weight(&self) -> Weight;
@@ -54,7 +54,7 @@ pub(crate) trait ScriptpubkeyAssigner {
 
 /// A change output, with everything but its scriptpubkey.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OutputWithoutScriptpubkey {
+pub struct OutputWithoutScriptpubkey {
     pub(crate) value: Amount,
     /// Weight the output adds to the transaction.
     pub(crate) weight: Weight,
@@ -75,13 +75,13 @@ impl KnowsWeight for OutputWithoutScriptpubkey {
 ///
 /// Each change output pays the fee for its own blockspace out of its value. A change output
 /// left below its dust value is dropped, so its value goes to the fee.
-pub(crate) struct ChangeStrategy<S, A> {
+pub struct ChangeStrategy<S, A> {
     selector: S,
     assigner: A,
 }
 
 impl<S: ChangeSelector, A: ScriptpubkeyAssigner> ChangeStrategy<S, A> {
-    pub(crate) fn new(selector: S, assigner: A) -> Self {
+    pub fn new(selector: S, assigner: A) -> Self {
         Self { selector, assigner }
     }
 
@@ -110,6 +110,10 @@ impl<S: ChangeSelector, A: ScriptpubkeyAssigner> ChangeStrategy<S, A> {
     }
 
     /// Gives `outputs` their scriptpubkeys, once the transaction is going ahead.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "nothing assigns change scriptpubkeys yet")
+    )]
     pub(crate) fn assign(
         &self,
         outputs: &[OutputWithoutScriptpubkey],

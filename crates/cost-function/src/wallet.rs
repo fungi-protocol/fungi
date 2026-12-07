@@ -56,11 +56,7 @@ impl<Q: Queue, U: UtxoSnapshot> WalletStateSnapshot<Q, U> {
 
     /// The actions that realize the queue: funded by `selector`, with change from
     /// `change_strategy`. `None` if the queue is empty.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no driver loop asks for a plan yet")
-    )]
-    pub(crate) fn best_plan<S, C, A, R>(
+    pub fn best_plan<S, C, A, R>(
         &self,
         feerate: FeeRate,
         selector: &S,
@@ -124,11 +120,11 @@ impl<Q: Queue, U: UtxoSnapshot> WalletStateSnapshot<Q, U> {
 }
 
 /// The actions of the best plan, `None` if there is nothing to do.
-pub(crate) type PlanResult<S, C> = Result<Option<UnSequencedActions>, PlanError<S, C>>;
+pub type PlanResult<S, C> = Result<Option<UnSequencedActions>, PlanError<S, C>>;
 
 /// Why a plan could not be built.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum PlanError<S, C> {
+pub enum PlanError<S, C> {
     /// The coins could not fund the payments.
     Selection(S),
     /// The surplus could not be split into change.

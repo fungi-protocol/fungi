@@ -8,9 +8,9 @@ use crate::wallet::Utxo;
 /// Version, locktime, segwit marker and flag, and one-byte input and output counts.
 pub(crate) const TX_OVERHEAD: Weight = Weight::from_wu(42);
 
-pub(crate) mod random;
+pub mod random;
 
-pub(crate) struct FundingRequest<'a> {
+pub struct FundingRequest<'a> {
     /// Coins the selector may draw on.
     pub(crate) available: &'a [Utxo],
 
@@ -23,7 +23,7 @@ pub(crate) struct FundingRequest<'a> {
 
 /// What a `CoinSelector` returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct InputSelection {
+pub struct InputSelection {
     /// Coins the selector chose from [`FundingRequest::available`].
     pub(crate) selected_inputs: Vec<Utxo>,
     /// Amount left over after the fees for spending the inputs, creating the
@@ -32,7 +32,7 @@ pub(crate) struct InputSelection {
 }
 
 /// A strategy for selecting coins
-pub(crate) trait CoinSelector {
+pub trait CoinSelector: crate::sealed::Sealed {
     type Error;
 
     /// Draws on `rng` for any random choice, so the same seed makes the same selection.

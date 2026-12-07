@@ -39,6 +39,11 @@ impl Intent {
         }
     }
 
+    /// What the user wants to happen.
+    pub fn outcome(&self) -> &Outcome {
+        &self.inner
+    }
+
     /// The output that pays for this intent.
     pub(crate) fn payment_output(&self) -> TxOut {
         match &self.inner {
@@ -88,7 +93,7 @@ mod tests {
         let start = SystemTime::now();
         let intent = Intent::new(Outcome::OutputCreation(request()), single_peaked(start));
 
-        assert_eq!(intent.inner, Outcome::OutputCreation(request()));
+        assert_eq!(intent.outcome(), &Outcome::OutputCreation(request()));
         assert_eq!(intent.payoff_curve, single_peaked(start));
         assert_eq!(intent.clone(), intent);
     }
