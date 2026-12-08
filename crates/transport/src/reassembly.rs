@@ -27,6 +27,205 @@
 //! yields an [`Item::Incomplete`] that owns the parse state for the next input,
 //! so the state outlives the iterator. The state keeps the buffer, so the
 //! buffer is allocated at most once.
+//!
+//! # Illustration
+//!
+//! Records: `[(2, "foo"), (4, "bar")]`.
+//!
+//! - `][` represents a boundary between a header and a value, or vice versa
+//! - `┆` or `┆┆` marks the start or end of an input or read, of the stream, of
+//!   the buffer, or of its written bytes
+//! - `░░` represents areas outside the buffer or slice
+//! - `===` under bytes represents bytes the parser has processed
+//! - `_  _  _` represents bytes available for writing in the buffer
+//!
+//! Input slices are shown aligned to their offset in the overall stream, and
+//! the buffer contents to their offset in the buffer.
+//!
+//! ## Example 1: two input `&[u8]`s, boundary in value bytes
+//!
+//! The following illustrates parsing when the data is already read and given as a
+//! `&[u8]` input.
+//!
+//! The following depicts 4 bytes of input followed by 6 more bytes of input.
+//!
+//! ```text
+//!      stream offset:     0  1  2  3  4  5  6  7  8  9
+//!   input stream hex:     02 03 66 6f 6f 04 03 62 61 72
+//!       input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                        ↑
+//!
+//!      stream offset:     0  1  2  3  4  5  6  7  8  9
+//!            input 1: ░░┆[2  3][f  o┆░░░░░░░░░░░░░░░░░░
+//!                        ↑
+//!                         self.input points here in the input in the
+//!                         initial state, which expects a header
+//! ```
+//!
+//! First, the header of the first record, 2 bytes long with type 2 and length 3
+//! is parsed, terminating the expecting header bytes phase. The values 2 and 3
+//! are saved in the state itself.
+//!
+//! ```text
+//!       input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                        ===== ↑
+//!
+//!      stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!            input 1: ░░┆[2  3][f  o┆░░░░░░░░░░░░░░░░░░
+//!                        ===== ↑
+//!                               self.input advanced to beginning
+//!                               of value, state is (type 2, expecting
+//!                               value of length 3 bytes).
+//! ```
+//!
+//! The incomplete value is copied to the buffer, whose backing array is now
+//! allocated.
+//!
+//! ```text
+//!       input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                        =========== ↑
+//!
+//!      stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!            input 1: ░░┆[2  3][f  o┆░░░░░░░░░░░░░░░░░░
+//!                        ===========
+//!
+//!      buffer offset:     0  1  2  3  4  5  6  7 …     … (N-1)┆
+//!
+//!  2 bytes in buffer: ░░┆[f  o┆┆_  _  _  _  _  _ …     … _┆░░░░░░   the buffer's backing
+//!                                                                   array is N bytes long
+//! ```
+//!
+//! At this point the buffer and state `{ ty: 2, len: 3 }` are suspended, and returned as the
+//! last item from the iterator.
+//!
+//! The next chunk is 6 bytes. Parsing resumes by giving this input to the
+//! suspended state, which constructs another iterator:
+//!
+//! ```text
+//!       input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                        =========== ↑
+//!
+//!      stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!    dropped input 1: ░░┆[2  3][f  o┆░░░░░░░░░░░░░░░░░░░░░░░░░░
+//!                        ===========
+//!            input 2: ░░░░░░░░░░░░░░░┆o][4  3][b  a  r]┆░░░░░░░
+//!                                    ↑
+//!                                     self.input position, expecting 1 more byte
+//!                                     (expecting 3 total, 2 already in the buffer)
+//!
+//!      buffer offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!  2 bytes in buffer: ░░┆[f  o┆┆_  _  _  _  _  _ …
+//! ```
+//!
+//! The remainder of the value is copied into the buffer to make it contiguous,
+//! and the first tlv record can be emitted:
+//!
+//! ```text
+//!       input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                        ============== ↑
+//!
+//!      stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!    dropped input 1: ░░┆[2  3][f  o┆░░░░░░░░░░░░░░░░░░░░░░░░░░
+//!                        ===========
+//!            input 2: ░░░░░░░░░░░░░░░┆o][4  3][b  a  r]┆░░░░░░░
+//!                                     = ↑
+//!                                        self.input position after
+//!                                        reassembling (2, "foo")
+//!
+//!      buffer offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!  3 bytes in buffer: ░░┆[f  o  o]┆_  _  _  _  _  …
+//! ```
+//!
+//! After emitting the record, whose value borrows from the buffer, the state
+//! expects the header of next 2nd record. The buffer is actually cleared as
+//! part of the record emission itself, by setting the buffer length to 0, while
+//! the backing array remains allocated.
+//!
+//! ```text
+//!       input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                        ============== ↑
+//!
+//!      stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!    dropped input 1: ░░┆[2  3][f  o┆░░░░░░░░░░░░░░░░░░░░░░░░░░
+//!                        ===========
+//!            input 2: ░░░░░░░░░░░░░░░┆o][4  3][b  a  r]┆░░░░░░░
+//!                                     = ↑
+//!                                        self.input position after
+//!                                        emitting (2, &"foo") from iterator
+//!
+//!      buffer offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!  0 bytes in buffer: ░░┆┆f  o  o  _  _  _  _  _  …
+//!                         =======
+//! ```
+//!
+//! Having read the header, we next expect a 3 byte value:
+//!
+//! ```text
+//!       input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                        ==================== ↑
+//!
+//!      stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!    dropped input 1: ░░┆[2  3][f  o┆░░░░░░░░░░░░░░░░░░░░░░░░░
+//!                        ===========
+//!            input 2: ░░░░░░░░░░░░░░░┆o][4  3][b  a  r]┆░░░░░░
+//!                                     ======= ↑
+//!                                              self.input advanced to beginning
+//!                                              of value, state is (ty: 4, len: 3)
+//!
+//!  0 bytes in buffer
+//! ```
+//!
+//! Since 3 bytes are available in the input, the second record can be emitted
+//! without copying to the buffer, instead slicing input 2.
+//!
+//! ```text
+//!       input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                        ============================= ↑
+//!
+//!      stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!    dropped input 1: ░░┆[2  3][f  o┆░░░░░░░░░░░░░░░░░░░░░░░░░
+//!                        ===========
+//!            input 2: ░░░░░░░░░░░░░░░┆o][4  3][b  a  r]┆░░░░░░
+//!                                     ================ ↑
+//!                                                       self.input position after
+//!                                                       emitting (4, &"bar") from iterator
+//!
+//!  0 bytes in buffer
+//! ```
+//!
+//! After this the state is suspended again, expecting a header with an empty
+//! (but allocated) buffer.
+//!
+//! ```text
+//!       input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                        ============================= ↑
+//!
+//!      stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!    dropped input 1: ░░┆[2  3][f  o┆░░░░░░░░░░░░░░░░░░░░░░░░░
+//!                        ===========
+//!    dropped input 2: ░░░░░░░░░░░░░░░┆o][4  3][b  a  r]┆░░░░░░
+//!                                     =================↑
+//!                                                       self.input position after
+//!                                                       emitting (4, &"bar") from iterator
+//!
+//!  0 bytes in buffer
+//! ```
+//!
+//! If this is the end of the input stream, calling `.end()` here will succeed,
+//! because the state is expecting a header and the buffer is empty. If there
+//! was anything in the buffer, ending the stream parsing would error with a
+//! truncated record. In either case the buffer's backing array will be dropped.
 
 use crate::tlv::{self, Error, MAX_HEADER_LEN, TypedSlice};
 
