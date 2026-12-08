@@ -331,6 +331,126 @@
 //!
 //!    0 bytes in buffer
 //! ```
+//!
+//! ## Example 3: Reading directly into the buffer
+//!
+//! With [`State::read_and_resume`] the parser isn't given input slices. Instead,
+//! each read directly appends to the buffer, up to the available capacity.
+//! Records are then parsed as before, with TLV values always borrowing from the
+//! buffer, instead of from either the buffer or the input slices.
+//!
+//! In this example, the first read returns 8 bytes, the second 2.
+//!
+//! ```text
+//!        stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!         input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                          ↑
+//!               read 1: ░░┆[2  3][f  o  o][4  3][b┆░░░░░░░░░
+//!
+//!        buffer offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!    8 bytes in buffer: ░░┆[2  3][f  o  o][4  3][b┆┆_  _  _  _  …
+//!                          ↑
+//!                           start = 0, end = 8
+//! ```
+//!
+//! The header (type 2, length 3) is parsed in place, and the value is whole in
+//! the buffer, so the record is emitted borrowing from it. Nothing is copied.
+//!
+//! ```text
+//!        stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!         input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                          ============== ↑
+//!               read 1: ░░┆[2  3][f  o  o][4  3][b┆░░░░░░░░░
+//!                          ==============
+//!
+//!        buffer offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!    3 bytes in buffer: ░░┆[2  3][f  o  o][4  3][b┆┆_  _  _  _  …
+//!                          ============== ↑
+//!                                          start = 5, end = 8,
+//!                                          after emitting (2, &"foo")
+//! ```
+//!
+//! The header (type 4, length 3) is parsed next.
+//!
+//! ```text
+//!        stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!         input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                          ==================== ↑
+//!               read 1: ░░┆[2  3][f  o  o][4  3][b┆░░░░░░░░░
+//!                          ====================
+//!
+//!        buffer offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!     1 byte in buffer: ░░┆[2  3][f  o  o][4  3][b┆┆_  _  _  _  …
+//!                          ==================== ↑
+//!                                                start = 7, end = 8,
+//!                                                state is (ty: 4, len: 3)
+//! ```
+//!
+//! Since only 1 of the 3 bytes of the next value is available, the parse state
+//! is suspended. Before suspension, the unparsed byte is moved to the start of
+//! the array with `copy_within(7..8, 0)`, so the next read has the rest of the
+//! array to write into.
+//!
+//! ```text
+//!        stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!         input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                          ==================== ↑
+//!               read 1: ░░┆[2  3][f  o  o][4  3][b┆░░░░░░░░░
+//!                          ====================
+//!
+//!        buffer offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!     1 byte in buffer: ░░┆[b┆┆_  _  _  _  …
+//!                          ↑
+//!                           start = 0, end = 1
+//! ```
+//!
+//! The second read then appends the last 2 bytes of the input stream:
+//!
+//! ```text
+//!        stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!         input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                          ==================== ↑
+//!               read 1: ░░┆[2  3][f  o  o][4  3][b┆░░░░░░░░░
+//!                          ====================
+//!               read 2: ░░░░░░░░░░░░░░░░░░░░░░░░░░░┆a  r]┆░░
+//!
+//!        buffer offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!    3 bytes in buffer: ░░┆[b  a  r]┆_  _  _  _  …
+//!                          ↑
+//!                           start = 0, end = 3
+//! ```
+//!
+//! The value is both complete and contiguous within the buffer, available for
+//! borrowing by the next emitted record.
+//!
+//! ```text
+//!        stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!         input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                          ============================= ↑
+//!               read 1: ░░┆[2  3][f  o  o][4  3][b┆░░░░░░░░░
+//!                          =======================
+//!               read 2: ░░░░░░░░░░░░░░░░░░░░░░░░░░░┆a  r]┆░░
+//!                                                   ====
+//!
+//!        buffer offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!    0 bytes in buffer: ░░┆┆b  a  r  _  _  _  _  …
+//!                           =======
+//!                          ↑
+//!                           start = 0, end = 0,
+//!                           after emitting (4, &"bar")
+//! ```
 
 use crate::tlv::{self, Error, MAX_HEADER_LEN, TypedSlice};
 
