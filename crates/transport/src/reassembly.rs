@@ -226,6 +226,111 @@
 //! because the state is expecting a header and the buffer is empty. If there
 //! was anything in the buffer, ending the stream parsing would error with a
 //! truncated record. In either case the buffer's backing array will be dropped.
+//!
+//! ## Example 2: two input `&[u8]`s, boundary in header bytes
+//!
+//! The header of the first record is split: the first input is 1 byte, the
+//! second 9.
+//!
+//! ```text
+//!        stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!         input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                          ↑
+//!
+//!              input 1: ░░┆[2┆░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+//!                          ↑
+//!                           self.input in the initial state,
+//!                           which expects a header
+//! ```
+//!
+//! This one byte is not a complete header, so it has to be buffered.
+//! The buffer's backing array is now allocated, and the state is suspended,
+//! still expecting a header.
+//!
+//! ```text
+//!         input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                          == ↑
+//!
+//!        stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!              input 1: ░░┆[2┆░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+//!                          ==
+//!
+//!        buffer offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!     1 byte in buffer: ░░┆[2┆┆_  _  _  _  …
+//! ```
+//!
+//! The next input provides 9 more bytes of input. `MAX_HEADER_LEN` is 18, and
+//! the buffer only contains a single byte, so in this case, all 9 are appended
+//! in case this header is long. When available, up to 17 bytes will be copied in
+//! the expecting header state.
+//!
+//! ```text
+//!         input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                          == ↑
+//!
+//!        stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!      dropped input 1: ░░┆[2┆░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+//!                          ==
+//!
+//!              input 2: ░░░░░░┆3][f  o  o][4  3][b  a  r]┆░░░░░░░░░░░░
+//!                             ↑
+//!                              self.input position, not advanced yet
+//!
+//!        buffer offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!   10 bytes in buffer: ░░┆[2  3][f  o  o][4  3][b  a  r]┆_  …
+//! ```
+//!
+//! The 2 byte header (type 2, length 3) is parsed from the buffer. Since the
+//! buffer contained 1 byte, `self.input` must be advanced by 2-1 = 1 byte,
+//! which aligns it to the first byte of the value. The buffer is cleared,
+//! effectively discarding the 8 trailing bytes that were copied into
+//! it before the header length was determined, by setting its length to 0.
+//!
+//! ```text
+//!         input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                          ===== ↑
+//!
+//!        stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!      dropped input 1: ░░┆[2┆░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+//!                          ==
+//!
+//!              input 2: ░░░░░░┆3][f  o  o][4  3][b  a  r]┆░░░░░░░░░░░░
+//!                              = ↑
+//!                                 self.input advanced to beginning of value,
+//!                                 state is (ty: 2, len: 3)
+//!
+//!        buffer offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!    0 bytes in buffer: ░░┆┆2  3  f  o  o  4  3  b  a  r  _  …
+//!                           ====
+//! ```
+//!
+//! All 3 bytes of the value are in input 2 and the buffer is empty, so the
+//! record is emitted without copying, slicing input 2. The second record
+//! follows as in the first illustration.
+//!
+//! ```text
+//!         input stream:   ┆[2  3][f  o  o][4  3][b  a  r]┆
+//!                          ============== ↑
+//!
+//!        stream offset:     0  1  2  3  4  5  6  7  8  9
+//!
+//!      dropped input 1: ░░┆[2┆░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+//!                          ==
+//!
+//!              input 2: ░░░░░░┆3][f  o  o][4  3][b  a  r]┆░░░░░░░░░░░░
+//!                              ========== ↑
+//!                                          self.input position after
+//!                                          emitting (2, &"foo") from iterator
+//!
+//!    0 bytes in buffer
+//! ```
 
 use crate::tlv::{self, Error, MAX_HEADER_LEN, TypedSlice};
 
