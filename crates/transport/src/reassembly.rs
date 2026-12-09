@@ -67,7 +67,7 @@ impl<const N: usize> State<N> {
 
     /// Checks the state once the stream has ended. Fails with
     /// [`Error::Truncated`] if the stream ended inside a record.
-    pub fn end(&self) -> Result<(), Error> {
+    pub fn end(self) -> Result<(), Error> {
         match (self.reading, self.buffer.held) {
             (Reading::Header, 0) => Ok(()),
             _ => Err(Error::Truncated),
