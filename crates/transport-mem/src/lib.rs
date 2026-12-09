@@ -1,4 +1,4 @@
-//! Typed in-memory links and connection setup.
+//! Typed in-memory links, connection setup, and mailboxes for offline peers.
 
 use fungi_transport::ConnectionUnlinkability;
 use tokio::sync::mpsc;
@@ -18,6 +18,14 @@ pub enum Error {
 #[derive(Debug)]
 pub struct SendChannel<M> {
     sender: mpsc::Sender<M>,
+}
+
+impl<M> Clone for SendChannel<M> {
+    fn clone(&self) -> Self {
+        Self {
+            sender: self.sender.clone(),
+        }
+    }
 }
 
 /// Owned receiving direction from one in-memory peer.
@@ -146,6 +154,46 @@ impl<M: Send> fungi_transport::ChannelBuilder<M> for Listener<M> {
     }
 }
 
+/// A store that retains a peer's incoming queue between active sessions.
+///
+/// Bounded, process-local storage lets peers receive messages in later sessions.
+/// Dropping the destination mailbox closes the path and discards unread messages.
+#[derive(Debug)]
+pub struct Mailbox<M> {
+    sender: SendChannel<M>,
+    receiver: RecvChannel<M>,
+}
+
+/// Exclusive mailbox reception preserving storage ownership for later sessions.
+#[derive(Debug)]
+pub struct MailboxReceiver<'a, M>(&'a mut RecvChannel<M>);
+
+impl<M: Send> fungi_transport::RecvChannel<M> for MailboxReceiver<'_, M> {
+    type RecvError = Error;
+    fn recv(&mut self) -> impl std::future::Future<Output = Result<M, Error>> + Send {
+        fungi_transport::RecvChannel::recv(self.0)
+    }
+}
+
+impl<M: Send> Mailbox<M> {
+    /// Open one exclusive session; dropping it preserves queued messages.
+    pub fn connect(&mut self) -> fungi_transport::Duplex<SendChannel<M>, MailboxReceiver<'_, M>> {
+        fungi_transport::Duplex::new(self.sender.clone(), MailboxReceiver(&mut self.receiver))
+    }
+}
+
+/// Create stores that retain messages between independent peer sessions.
+///
+/// Both stores must remain alive. Sending waits when the destination queue is full.
+pub fn store_and_forward<M: Send>(capacity: usize) -> (Mailbox<M>, Mailbox<M>) {
+    let (left, right) = bidirectional(capacity);
+    let mailbox = |channel: Duplex<M>| {
+        let (sender, receiver) = channel.into_parts();
+        Mailbox { sender, receiver }
+    };
+    (mailbox(left), mailbox(right))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +310,107 @@ mod tests {
             assert!(matches!(left.recv().await, Err(Error::Closed)));
             drop(listener);
             assert!(matches!(connector.build(&Addr).await, Err(Error::Closed)));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stores_forward_between_non_overlapping_peer_sessions() {
+        deadline(async {
+            let (mut a_store, mut b_store) = store_and_forward(1);
+            {
+                let mut a = a_store.connect();
+                a.send(Message("request".into())).await.unwrap();
+            }
+            {
+                let mut b = b_store.connect();
+                assert_eq!(b.recv().await.unwrap(), Message("request".into()));
+                b.send(Message("reply".into())).await.unwrap();
+            }
+            let mut a = a_store.connect();
+            assert_eq!(a.recv().await.unwrap(), Message("reply".into()));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1), a.recv())
+                    .await
+                    .is_err()
+            );
+            drop(a);
+            {
+                let mut b = b_store.connect();
+                b.send(Message("later".into())).await.unwrap();
+            }
+            assert_eq!(
+                a_store.connect().recv().await.unwrap(),
+                Message("later".into())
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn offline_storage_is_bounded_and_closes_when_dropped() {
+        deadline(async {
+            let (mut a_store, b_store) = store_and_forward(1);
+            {
+                let mut a = a_store.connect();
+                a.send(Message("buffered".into())).await.unwrap();
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(1), a.send(Message("full".into())))
+                        .await
+                        .is_err()
+                );
+            }
+            drop(b_store);
+            let mut a = a_store.connect();
+            assert!(matches!(
+                a.send(Message("closed".into())).await,
+                Err(Error::Closed)
+            ));
+            assert!(matches!(a.recv().await, Err(Error::Closed)));
+        })
+        .await;
+    }
+    #[tokio::test(start_paused = true)]
+    async fn store_forwards_through_separate_accepted_connections() {
+        deadline(async {
+            let (mut connector, mut listener) = network(1);
+            let (mut incoming_store, mut outgoing_store) = store_and_forward(1);
+            {
+                let mut alice = connector.build(&Addr).await.unwrap();
+                let mut relay = listener.build(&()).await.unwrap();
+                alice.send(Message("stored request".into())).await.unwrap();
+                incoming_store
+                    .connect()
+                    .send(relay.recv().await.unwrap())
+                    .await
+                    .unwrap();
+                drop(alice);
+                assert!(matches!(relay.recv().await, Err(Error::Closed)));
+            }
+            {
+                let mut bob = connector.build(&Addr).await.unwrap();
+                let mut relay = listener.build(&()).await.unwrap();
+                relay
+                    .send(outgoing_store.connect().recv().await.unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(bob.recv().await.unwrap(), Message("stored request".into()));
+                bob.send(Message("stored reply".into())).await.unwrap();
+                outgoing_store
+                    .connect()
+                    .send(relay.recv().await.unwrap())
+                    .await
+                    .unwrap();
+                drop(bob);
+                assert!(matches!(relay.recv().await, Err(Error::Closed)));
+            }
+            let mut alice = connector.build(&Addr).await.unwrap();
+            let mut relay = listener.build(&()).await.unwrap();
+            relay
+                .send(incoming_store.connect().recv().await.unwrap())
+                .await
+                .unwrap();
+            assert_eq!(alice.recv().await.unwrap(), Message("stored reply".into()));
         })
         .await;
     }
