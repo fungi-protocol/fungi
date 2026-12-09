@@ -15,8 +15,9 @@ impl crate::sealed::Sealed for RandomSelector {}
 impl CoinSelector for RandomSelector {
     type Error = RandomSelectionError;
 
-    /// Shuffles `FundingRequest::available` and takes coins in that order until their
-    /// effective value covers the deficit.
+    /// Spends every `FundingRequest::must_spend_inputs`, then shuffles the rest of
+    /// `FundingRequest::available` and takes coins in that order until their effective value
+    /// covers the deficit.
     ///
     /// The deficit is the effective cost of `FundingRequest::outputs` and the fee for
     /// `TX_OVERHEAD`. The surplus is what the selection's effective value leaves over
@@ -40,22 +41,30 @@ impl CoinSelector for RandomSelector {
             .to_signed()
             .expect("deficit overflows");
 
-        let mut coins: Vec<&Utxo> = request.available.iter().collect();
+        let must_spend = request.must_spend_inputs;
+        let mut coins: Vec<&Utxo> = request
+            .available
+            .iter()
+            .filter(|coin| !must_spend.iter().any(|m| m.outpoint == coin.outpoint))
+            .collect();
         coins.shuffle(rng);
+        let mut coins = coins.into_iter();
 
-        let mut selected_inputs = Vec::new();
-        let mut value = SignedAmount::ZERO;
-        for coin in coins {
-            selected_inputs.push(coin.clone());
-            value += worth(std::iter::once(coin), feerate);
+        let mut selected_inputs = must_spend.to_vec();
+        let mut value = worth(must_spend.iter(), feerate);
+        loop {
             if let Ok(surplus) = (value - deficit).to_unsigned() {
                 return Ok(InputSelection {
                     selected_inputs,
                     surplus,
                 });
             }
+            let coin = coins
+                .next()
+                .ok_or(RandomSelectionError::NoCombinationCovers)?;
+            selected_inputs.push(coin.clone());
+            value += worth(std::iter::once(coin), feerate);
         }
-        Err(RandomSelectionError::NoCombinationCovers)
     }
 }
 
@@ -102,12 +111,14 @@ mod tests {
 
     /// Pays `sats` from `coins`.
     fn pay(coins: &[Utxo], sats: u64) -> Result<InputSelection, RandomSelectionError> {
-        pay_seeded(coins, sats, 0)
+        pay_seeded(coins, &[], sats, 0)
     }
 
-    /// [`pay`], drawing with an RNG seeded with `seed`.
+    /// [`pay`], spending every coin in `must_spend` and drawing with an RNG seeded with
+    /// `seed`.
     fn pay_seeded(
         coins: &[Utxo],
+        must_spend: &[Utxo],
         sats: u64,
         seed: u64,
     ) -> Result<InputSelection, RandomSelectionError> {
@@ -119,6 +130,7 @@ mod tests {
         RandomSelector.select(
             FundingRequest {
                 available: coins,
+                must_spend_inputs: must_spend,
                 outputs: &outputs,
                 feerate: FeeRate::from_sat_per_vb(1).unwrap(),
             },
@@ -147,7 +159,11 @@ mod tests {
     fn each_coin_is_drawn_alone_under_some_seed() {
         let coins = [coin(0, 30_000), coin(1, 30_000)];
         let drawn: Vec<Vec<Utxo>> = (0..32)
-            .map(|seed| pay_seeded(&coins, 10_000, seed).unwrap().selected_inputs)
+            .map(|seed| {
+                pay_seeded(&coins, &[], 10_000, seed)
+                    .unwrap()
+                    .selected_inputs
+            })
             .collect();
 
         for coin in &coins {
@@ -163,6 +179,25 @@ mod tests {
         let coins = [coin(0, sats), coin(1, sats)];
 
         let _ = pay(&coins, sats);
+    }
+
+    /// Coin 1 alone pays 10,000, but coin 0 must be spent too, under every seed.
+    #[test]
+    fn a_must_spend_coin_is_always_selected() {
+        let coins = [coin(0, 30_000), coin(1, 30_000)];
+        for seed in 0..32 {
+            let selection = pay_seeded(&coins, &coins[..1], 10_000, seed).unwrap();
+            assert_eq!(selection.selected_inputs, [coins[0].clone()]);
+        }
+    }
+
+    /// The must-spend coin falls short, so one coin is drawn on top of it, never itself again.
+    #[test]
+    fn a_must_spend_coin_short_of_the_deficit_is_topped_up() {
+        let coins = [coin(0, 5_000), coin(1, 30_000)];
+        let selection = pay_seeded(&coins, &coins[..1], 10_000, 0).unwrap();
+
+        assert_eq!(selection.selected_inputs, coins);
     }
 
     #[test]
