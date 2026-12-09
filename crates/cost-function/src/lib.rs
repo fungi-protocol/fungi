@@ -3,7 +3,6 @@
 pub mod action;
 pub mod batch;
 pub mod blockspace;
-pub mod change;
 pub(crate) mod decision_space;
 #[cfg_attr(
     not(test),
@@ -15,6 +14,7 @@ pub mod payoff;
 pub mod plan;
 pub mod queue;
 pub mod selection;
+pub mod self_spend;
 pub mod wallet;
 
 /// Keeps a public trait implementable only inside this crate.

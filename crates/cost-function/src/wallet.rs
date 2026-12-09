@@ -5,12 +5,12 @@ use rand::RngCore;
 use std::collections::{BTreeMap, HashSet};
 
 use crate::action::UnSequencedActions;
-use crate::change::{ChangeSelector, ChangeStrategy, ScriptpubkeyAssigner};
 use crate::decision_space::DecisionSpace;
 use crate::decision_tree::{DecisionTree, Leaf};
 use crate::intent::Intent;
 use crate::queue::Queue;
 use crate::selection::{CoinSelector, FundingRequest};
+use crate::self_spend::{ScriptpubkeyAssigner, SelfSpendSelector, SelfSpendStrategy};
 
 /// A coin the wallet can spend.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,18 +59,18 @@ impl<Q: Queue, U: UtxoSnapshot> WalletStateSnapshot<Q, U> {
         }
     }
 
-    /// The actions that realize the queue: funded by `selector`, with change from
-    /// `change_strategy`. `None` if the queue is empty.
+    /// The actions that realize the queue: funded by `selector`, with self-spend outputs from
+    /// `self_spend_strategy`. `None` if the queue is empty.
     pub fn best_plan<S, C, A, R>(
         &self,
         feerate: FeeRate,
         selector: &S,
         rng: &mut R,
-        change_strategy: &ChangeStrategy<C, A>,
+        self_spend_strategy: &SelfSpendStrategy<C, A>,
     ) -> PlanResult<S::Error, C::Error>
     where
         S: CoinSelector,
-        C: ChangeSelector,
+        C: SelfSpendSelector,
         A: ScriptpubkeyAssigner,
         R: RngCore,
     {
@@ -105,14 +105,14 @@ impl<Q: Queue, U: UtxoSnapshot> WalletStateSnapshot<Q, U> {
                 rng,
             )
             .map_err(PlanError::Selection)?;
-        let change = change_strategy
-            .change(&selection, feerate)
-            .map_err(PlanError::Change)?;
+        let self_spend_outputs = self_spend_strategy
+            .self_spend_outputs(&selection, feerate)
+            .map_err(PlanError::SelfSpend)?;
 
         let tree = DecisionTree::Leaf(Leaf {
             inputs: selection.selected_inputs,
             payments,
-            change,
+            self_spend_outputs,
         });
 
         // TODO: this returns the first leaf, which is not necessarily the best plan.
@@ -132,20 +132,20 @@ pub type PlanResult<S, C> = Result<Option<UnSequencedActions>, PlanError<S, C>>;
 pub enum PlanError<S, C> {
     /// The coins could not fund the payments.
     Selection(S),
-    /// The surplus could not be split into change.
-    Change(C),
+    /// The surplus could not be split into self-spend outputs.
+    SelfSpend(C),
 }
 
 #[cfg(test)]
 mod tests {
     use crate::action::Action;
-    use crate::change::OutputWithoutScriptpubkey;
-    use crate::change::single_output::SingleOutputChangeSelector;
-    use crate::change::tests::DummySPKAssigner;
     use crate::intent::{FixedPaymentInstructions, Outcome};
     use crate::payoff::PayoffCurve;
     use crate::queue::InMemoryQueue;
     use crate::selection::random::{RandomSelectionError, RandomSelector};
+    use crate::self_spend::OutputWithoutScriptpubkey;
+    use crate::self_spend::single_output::SingleOutputSelfSpendSelector;
+    use crate::self_spend::tests::DummySPKAssigner;
 
     use super::*;
     use bitcoin::{ScriptBuf, Txid, hashes::Hash};
@@ -188,7 +188,7 @@ mod tests {
             FeeRate::from_sat_per_vb(1).unwrap(),
             &RandomSelector,
             &mut StdRng::seed_from_u64(0),
-            &ChangeStrategy::new(SingleOutputChangeSelector, DummySPKAssigner),
+            &SelfSpendStrategy::new(SingleOutputSelfSpendSelector, DummySPKAssigner),
         )
     }
 
@@ -205,9 +205,9 @@ mod tests {
     }
 
     #[test]
-    fn the_best_plan_spends_the_coin_pays_every_intent_and_returns_change() {
+    fn the_best_plan_spends_the_coin_pays_every_intent_and_creates_a_self_spend_output() {
         // At 1 sat/vB the coin's input costs 40 sats, each payment 10 sats, the transaction
-        // overhead 11 sats and the change output 10 sats: 10,000 - 40 - 2,000 - 20 - 11 - 10.
+        // overhead 11 sats and the self-spend output 10 sats: 10,000 - 40 - 2,000 - 20 - 11 - 10.
         // The two payments are identical, and both are registered.
         assert_eq!(
             best_plan([utxo(0, 10_000)], &[1_000, 1_000]),

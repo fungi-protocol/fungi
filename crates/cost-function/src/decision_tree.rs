@@ -7,21 +7,21 @@ use rand::{RngCore, seq::SliceRandom};
 
 use crate::{
     action::{Action, UnSequencedActions},
-    change::OutputWithoutScriptpubkey,
+    self_spend::OutputWithoutScriptpubkey,
     wallet::Utxo,
 };
 
-/// The coins to spend, the payments to make and the change outputs to create.
+/// The coins to spend, the payments to make and the self-spend outputs to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Leaf {
     pub(crate) inputs: Vec<Utxo>,
     pub(crate) payments: Vec<TxOut>,
-    pub(crate) change: Vec<OutputWithoutScriptpubkey>,
+    pub(crate) self_spend_outputs: Vec<OutputWithoutScriptpubkey>,
 }
 
 impl Leaf {
     /// Inputs and outputs are each shuffled, so registration order does not reveal which
-    /// coins were picked first or which output is change.
+    /// coins were picked first or which outputs are self-spend outputs.
     pub(crate) fn to_sequence_of_actions(&self, rng: &mut impl RngCore) -> UnSequencedActions {
         let mut input_actions: Vec<Action> = self
             .inputs
@@ -34,9 +34,9 @@ impl Leaf {
             .iter()
             .map(|output| Action::Output(output.clone()))
             .chain(
-                self.change
+                self.self_spend_outputs
                     .iter()
-                    .map(|change| Action::SelfSpendOutput(change.clone())),
+                    .map(|output| Action::SelfSpendOutput(output.clone())),
             )
             .collect();
         output_actions.shuffle(rng);
@@ -85,7 +85,7 @@ mod tests {
         }
     }
 
-    fn change_output(sats: u64) -> OutputWithoutScriptpubkey {
+    fn self_spend_output(sats: u64) -> OutputWithoutScriptpubkey {
         OutputWithoutScriptpubkey {
             value: Amount::from_sat(sats),
             weight: Weight::ZERO,
@@ -106,7 +106,7 @@ mod tests {
         let finished = Leaf {
             inputs: Vec::new(),
             payments: Vec::new(),
-            change: Vec::new(),
+            self_spend_outputs: Vec::new(),
         };
 
         let tree = DecisionTree::Branch(vec![Node {
@@ -127,7 +127,7 @@ mod tests {
         let leaf = |sats| Leaf {
             inputs: Vec::new(),
             payments: Vec::new(),
-            change: vec![change_output(sats)],
+            self_spend_outputs: vec![self_spend_output(sats)],
         };
         let node = |subtree| Node { subtree };
 
@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn change_is_not_always_the_last_output() {
+    fn a_self_spend_output_is_not_always_the_last_output() {
         let output = |sats| TxOut {
             value: bitcoin::Amount::from_sat(sats),
             script_pubkey: ScriptBuf::new(),
@@ -154,20 +154,20 @@ mod tests {
         let leaf = Leaf {
             inputs: Vec::new(),
             payments: vec![output(1), output(2)],
-            change: vec![change_output(3)],
+            self_spend_outputs: vec![self_spend_output(3)],
         };
 
-        let change_positions: BTreeSet<_> = (0..16)
+        let positions: BTreeSet<_> = (0..16)
             .map(|seed| {
                 let actions = leaf.to_sequence_of_actions(&mut StdRng::seed_from_u64(seed));
                 actions
                     .0
                     .iter()
-                    .position(|action| *action == Action::SelfSpendOutput(change_output(3)))
+                    .position(|action| *action == Action::SelfSpendOutput(self_spend_output(3)))
             })
             .collect();
 
-        assert!(change_positions.len() > 1);
+        assert!(positions.len() > 1);
     }
 
     #[test]
@@ -182,7 +182,7 @@ mod tests {
         let leaf = Leaf {
             inputs: vec![coin(0), coin(1), coin(2)],
             payments: Vec::new(),
-            change: Vec::new(),
+            self_spend_outputs: Vec::new(),
         };
 
         let first_positions: BTreeSet<_> = (0..16)

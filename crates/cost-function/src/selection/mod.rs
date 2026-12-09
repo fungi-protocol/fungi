@@ -18,7 +18,7 @@ pub struct FundingRequest<'a> {
     /// Coins the selector may draw on.
     pub(crate) available: &'a [Utxo],
 
-    /// What the transaction has to pay. This should not include change coming back to the wallet.
+    /// What the transaction has to pay. This should not include self-spend outputs.
     pub(crate) outputs: &'a [TxOut],
 
     /// Feerate the transaction pays, used to price spending and creating coins.
