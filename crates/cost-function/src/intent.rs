@@ -1,6 +1,6 @@
 //! Defines what the user wants, and how much they care.
 
-use bitcoin::{Amount, ScriptBuf, TxOut};
+use bitcoin::{Amount, OutPoint, ScriptBuf, TxOut};
 
 use crate::payoff::PayoffCurve;
 
@@ -15,12 +15,24 @@ pub struct FixedPaymentInstructions {
     pub amount: Amount,
 }
 
+/// Coins the user wants spent and outputs they want created, as part of whatever
+/// transaction realizes the intent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnChainOperation {
+    /// Inputs that have to be spent to perform the operation.
+    pub spent_inputs: Vec<OutPoint>,
+    /// Outputs that have to be created.
+    pub created_outputs: Vec<TxOut>,
+}
+
 /// Something the user wants to happen, which can be realized in potentially more than
 /// one way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Pay someone under instructions they supplied, out of band.
     OutputCreation(FixedPaymentInstructions),
+    /// Spend some inputs and create some outputs.
+    OnChainOperation(OnChainOperation),
 }
 
 /// An [`Outcome`] together with a [`PayoffCurve`] determined by the user.
@@ -44,13 +56,22 @@ impl Intent {
         &self.inner
     }
 
-    /// The output that pays for this intent.
-    pub(crate) fn payment_output(&self) -> TxOut {
+    /// The outputs this intent creates.
+    pub(crate) fn payment_outputs(&self) -> Vec<TxOut> {
         match &self.inner {
-            Outcome::OutputCreation(instructions) => TxOut {
+            Outcome::OutputCreation(instructions) => vec![TxOut {
                 value: instructions.amount,
                 script_pubkey: instructions.script_pubkey.clone(),
-            },
+            }],
+            Outcome::OnChainOperation(operation) => operation.created_outputs.clone(),
+        }
+    }
+
+    /// Inputs that have to be spent to satisfy the intent.
+    pub(crate) fn must_spend_inputs(&self) -> &[OutPoint] {
+        match &self.inner {
+            Outcome::OutputCreation(_) => &[],
+            Outcome::OnChainOperation(operation) => &operation.spent_inputs,
         }
     }
 }
