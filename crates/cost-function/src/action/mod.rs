@@ -2,7 +2,7 @@
 
 use bitcoin::{OutPoint, TxOut};
 
-use crate::change::OutputWithoutScriptpubkey;
+use crate::self_spend::OutputWithoutScriptpubkey;
 use crate::wallet::Utxo;
 
 /// One step in constructing a transaction.
