@@ -1,0 +1,14 @@
+[package]
+name = "fungi-cli"
+description = "Command-line client for fungid"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+capnp = "0.28"
+clap = { version = "4", features = ["derive"] }
+fungi-rpc = { workspace = true }
+tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
