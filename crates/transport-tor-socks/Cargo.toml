@@ -5,21 +5,28 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+data-encoding = "2"
 fungi-transport = { path = "../transport", features = ["tokio"] }
+hmac = "0.12"
 rand_core = "0.10"
+safelog = "0.10"
+sha2 = "0.10"
 thiserror = "2"
-tokio = { version = "1.54", features = ["io-util", "net"] }
+tokio = { version = "1.54", features = ["io-util", "macros", "net"] }
 tor-hscrypto = { version = "0.47", default-features = false }
+tor-llcrypto = { version = "0.47", default-features = false }
 tor-socksproto = { version = "0.47", default-features = false, features = [
   "client-handshake",
 ] }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-data-encoding = "2"
 proptest = "=1.11.0"
-rand = { version = "0.10", default-features = false, features = ["std_rng"] }
-safelog = "0.10"
-tokio = { version = "1.54", features = ["macros", "rt", "test-util", "time"] }
+rand = { version = "0.10", default-features = false, features = [
+  "std_rng",
+  "sys_rng",
+] }
+tokio = { version = "1.54", features = ["rt", "test-util", "time"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
