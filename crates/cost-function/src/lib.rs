@@ -1,5 +1,6 @@
 //! Scoring the ways a wallet could realize what the user has asked it to do.
 
+#[cfg_attr(not(test), expect(dead_code, reason = "nothing scores a plan yet"))]
 pub mod action;
 pub mod batch;
 pub mod blockspace;
