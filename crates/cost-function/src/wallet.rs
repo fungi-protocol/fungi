@@ -88,17 +88,36 @@ impl<Q: Queue, U: UtxoSnapshot> WalletStateSnapshot<Q, U> {
             .iter()
             // Panics on an id missing from this second queue read, since a plan omitting a
             // payment would still look valid.
-            .map(|id| intents[id].payment_output())
+            .flat_map(|id| intents[id].payment_output())
             .collect();
 
         // Deduplicate the utxos before funding the request
         let mut available_utxos = self.utxo_snapshot.iter().collect::<Vec<_>>();
         let mut seen = HashSet::new();
         available_utxos.retain(|utxo| seen.insert(utxo.outpoint));
+
+        // Look up the inputs that have to be spent to satisfy the intents, each once.
+        let mut seen = HashSet::new();
+        let must_spend_inputs: Vec<Utxo> = batch
+            .intents
+            .iter()
+            .flat_map(|id| intents[id].must_spend_inputs())
+            .filter(|outpoint| seen.insert(**outpoint))
+            .map(|outpoint| {
+                available_utxos
+                    .iter()
+                    .find(|utxo| utxo.outpoint == *outpoint)
+                    .cloned()
+                    .ok_or(PlanError::MissingInput(*outpoint))
+            })
+            .collect::<Result<_, _>>()?;
+
+        // Fund the request.
         let selection = selector
             .select(
                 FundingRequest {
                     available: &available_utxos,
+                    must_spend_inputs: &must_spend_inputs,
                     outputs: &payments,
                     feerate,
                 },
@@ -134,12 +153,14 @@ pub enum PlanError<S, C> {
     Selection(S),
     /// The surplus could not be split into self-spend outputs.
     SelfSpend(C),
+    /// An intent must spend this coin, but the UTXO snapshot does not hold it.
+    MissingInput(OutPoint),
 }
 
 #[cfg(test)]
 mod tests {
     use crate::action::Action;
-    use crate::intent::{FixedPaymentInstructions, Outcome};
+    use crate::intent::{FixedPaymentInstructions, OnChainOperation, Outcome};
     use crate::payoff::PayoffCurve;
     use crate::queue::InMemoryQueue;
     use crate::selection::random::{RandomSelectionError, RandomSelector};
@@ -182,7 +203,14 @@ mod tests {
 
     fn best_plan(utxos: impl IntoIterator<Item = Utxo>, intents: &[u64]) -> Plan {
         let start = SystemTime::now();
-        let queue = InMemoryQueue::new(intents.iter().map(|&sats| intent(start, sats)));
+        plan(utxos, intents.iter().map(|&sats| intent(start, sats)))
+    }
+
+    fn plan(
+        utxos: impl IntoIterator<Item = Utxo>,
+        intents: impl IntoIterator<Item = Intent>,
+    ) -> Plan {
+        let queue = InMemoryQueue::new(intents);
 
         WalletStateSnapshot::new(DummyUtxoSnapshot(utxos.into_iter().collect()), queue).best_plan(
             FeeRate::from_sat_per_vb(1).unwrap(),
@@ -232,6 +260,36 @@ mod tests {
             Err(PlanError::Selection(
                 RandomSelectionError::NoCombinationCovers
             ))
+        );
+    }
+
+    /// An intent spending the coin at `vout` and paying 1,000 sats.
+    fn on_chain_operation(vout: u32) -> Intent {
+        Intent::new(
+            Outcome::OnChainOperation(OnChainOperation {
+                spent_inputs: vec![OutPoint::new(Txid::all_zeros(), vout)],
+                created_outputs: vec![op_true_output(1_000)],
+            }),
+            PayoffCurve::new(SystemTime::now(), []).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_must_spend_input_is_spent_as_the_snapshot_reports_it() {
+        let UnSequencedActions(actions) =
+            plan([utxo(0, 10_000), utxo(1, 50_000)], [on_chain_operation(1)])
+                .unwrap()
+                .unwrap();
+
+        assert!(actions.contains(&Action::Input(utxo(1, 50_000))));
+        assert!(!actions.contains(&Action::Input(utxo(0, 10_000))));
+    }
+
+    #[test]
+    fn a_must_spend_input_missing_from_the_snapshot_is_an_error() {
+        assert_eq!(
+            plan([utxo(0, 10_000)], [on_chain_operation(1)]),
+            Err(PlanError::MissingInput(OutPoint::new(Txid::all_zeros(), 1)))
         );
     }
 
