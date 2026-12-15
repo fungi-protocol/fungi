@@ -1,20 +1,13 @@
 //! Lightning BOLT #1 TLV records: a BigSize type, a BigSize length, and a value
 //! of that length.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only tests encode records in this crate")
-)]
 mod bigsize;
 mod read;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only tests encode records in this crate")
-)]
 mod write;
 
 pub use read::Reader;
 pub(crate) use read::parse_header;
+pub use write::{AsyncWriteAll, EncodableValue, KnownSizeTlv, KnownSizeValue, Tlv, encode};
 
 /// The longest header: a type and a length, each a nine-byte BigSize integer.
 pub(crate) const MAX_HEADER_LEN: usize = 18;
