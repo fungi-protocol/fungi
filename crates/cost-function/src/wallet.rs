@@ -90,6 +90,12 @@ impl<Q: Queue, U: UtxoSnapshot> WalletStateSnapshot<Q, U> {
             // payment would still look valid.
             .map(|id| intents[id].payment_output())
             .collect();
+        if let Some(dust) = payments
+            .iter()
+            .find(|payment| payment.value < payment.script_pubkey.minimal_non_dust())
+        {
+            return Err(PlanError::DustPayment(dust.clone()));
+        }
 
         // Deduplicate the utxos before funding the request
         let mut available_utxos = self.utxo_snapshot.iter().collect::<Vec<_>>();
@@ -130,6 +136,9 @@ pub type PlanResult<S, C> = Result<Option<UnSequencedActions>, PlanError<S, C>>;
 /// Why a plan could not be built.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PlanError<S, C> {
+    /// A payment is below its script's dust value under Bitcoin Core's default relay policy,
+    /// so a transaction containing it would not be relayed.
+    DustPayment(TxOut),
     /// The coins could not fund the payments.
     Selection(S),
     /// The surplus could not be split into self-spend outputs.
@@ -223,6 +232,20 @@ mod tests {
                 }),
             ])))
         );
+    }
+
+    #[test]
+    fn a_dust_payment_is_an_error() {
+        // The dust value of an OP_TRUE output is 474 sats.
+        assert_eq!(
+            best_plan([utxo(0, 10_000)], &[1_000, 473]),
+            Err(PlanError::DustPayment(op_true_output(473)))
+        );
+    }
+
+    #[test]
+    fn a_payment_at_its_dust_value_is_planned() {
+        assert!(matches!(best_plan([utxo(0, 10_000)], &[474]), Ok(Some(_))));
     }
 
     #[test]
