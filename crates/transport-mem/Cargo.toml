@@ -1,0 +1,16 @@
+[package]
+name = "fungi-transport-mem"
+description = "In-memory transport for Fungi"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fungi-transport = { path = "../transport" }
+thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "test-util", "time"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }

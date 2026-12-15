@@ -1204,6 +1204,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fungi-transport-mem"
+version = "0.0.0"
+dependencies = [
+ "fungi-transport",
+ "thiserror 2.0.20",
+ "tokio",
+]
+
+[[package]]
 name = "fungi-transport-tor-socks"
 version = "0.0.0"
 dependencies = [
