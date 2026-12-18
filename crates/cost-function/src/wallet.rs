@@ -39,8 +39,15 @@ impl Utxo {
 
 /// The coins a wallet holds, as it reports them.
 pub trait UtxoSnapshot {
-    /// Every coin, in no particular order.
+    /// Every coin, in no particular order. No validation on the utxos
+    /// returned from the wallet. Call [`Self::iter_deduped`] to get the unspent coins with duplicates removed.
     fn iter(&self) -> impl Iterator<Item = Utxo>;
+
+    /// Every unspent output, in no particular order. With duplicates removed.
+    fn iter_deduped(&self) -> impl Iterator<Item = Utxo> {
+        let mut seen = HashSet::new();
+        self.iter().filter(move |utxo| seen.insert(utxo.outpoint))
+    }
 }
 
 /// What the wallet owns and what it has been asked to do, at one moment.
@@ -92,9 +99,7 @@ impl<Q: Queue, U: UtxoSnapshot> WalletStateSnapshot<Q, U> {
             .collect();
 
         // Deduplicate the utxos before funding the request
-        let mut available_utxos = self.utxo_snapshot.iter().collect::<Vec<_>>();
-        let mut seen = HashSet::new();
-        available_utxos.retain(|utxo| seen.insert(utxo.outpoint));
+        let available_utxos = self.utxo_snapshot.iter_deduped().collect::<Vec<_>>();
 
         // Look up the inputs that have to be spent to satisfy the intents, each once.
         let mut spent = HashSet::new();
@@ -336,9 +341,14 @@ mod tests {
 
     #[test]
     fn a_coin_reported_twice_funds_the_plan_once() {
-        // Counted twice, coin 0 would cover the payment; counted once, it cannot.
+        // Counted twice, coin 0 would cover the payment; counted once, it cannot. The copy's
+        // weight differs, so only its outpoint marks it a duplicate.
+        let copy = Utxo {
+            satisfaction_weight: Weight::from_wu(1),
+            ..utxo(0, 1_000)
+        };
         assert_eq!(
-            best_plan([utxo(0, 1_000), utxo(1, 10), utxo(0, 1_000)], &[1_500]),
+            best_plan([utxo(0, 1_000), utxo(1, 10), copy], &[1_500]),
             Err(PlanError::Selection(
                 RandomSelectionError::NoCombinationCovers
             ))
