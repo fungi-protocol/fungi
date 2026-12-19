@@ -18,6 +18,9 @@ pub struct FundingRequest<'a> {
     /// Coins the selector may draw on.
     pub(crate) available: &'a [Utxo],
 
+    /// Coins the selector must spend, whatever else it draws on.
+    pub(crate) must_spend_inputs: &'a [Utxo],
+
     /// What the transaction has to pay. This should not include self-spend outputs.
     pub(crate) outputs: &'a [TxOut],
 
@@ -28,7 +31,8 @@ pub struct FundingRequest<'a> {
 /// What a `CoinSelector` returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputSelection {
-    /// Coins the selector chose from [`FundingRequest::available`].
+    /// Every [`FundingRequest::must_spend_inputs`], then the coins the selector chose from
+    /// [`FundingRequest::available`].
     pub(crate) selected_inputs: Vec<Utxo>,
     /// Amount left over after the fees for spending the inputs, creating the
     /// [`FundingRequest::outputs`] and the transaction overhead.
