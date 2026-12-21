@@ -12,8 +12,20 @@ use std::marker::PhantomData;
 
 use fungi_transport::reassembly::{Item, LendingIterator, Records, State};
 use fungi_transport::tlv::{self, KnownSizeTlv, TypedSlice};
-use fungi_transport::{Bidirectional, Privacy, RecvChannel, SendChannel, Unspecified};
+use fungi_transport::{
+    Bidirectional, ConnectionUnlinkability, Privacy, RecvChannel, SendChannel, Unspecified,
+};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
+
+use crate::socks5;
+
+/// Copies a record into an owned [`TypedSlice`].
+pub(crate) fn to_message(record: TypedSlice<&[u8]>) -> Result<TypedSlice<Vec<u8>>, Infallible> {
+    Ok(TypedSlice {
+        ty: record.ty,
+        value: record.value.to_vec(),
+    })
+}
 
 /// Receives messages from a byte stream.
 ///
@@ -275,6 +287,35 @@ where
     /// The privacy is [`Unspecified`], because it depends on where the stream
     /// comes from.
     pub fn new(stream: S, decode: fn(TypedSlice<&[u8]>) -> Result<T, E>) -> Self {
+        Self::tagged(stream, decode)
+    }
+}
+
+impl<S, const N: usize, T, E> Channel<S, N, ConnectionUnlinkability, T, E>
+where
+    S: AsyncRead + AsyncWrite,
+{
+    /// Wraps `stream` like [`Channel::new`]. `stream` must be a tunnel that
+    /// `socks5::connect` opened with `isolation`.
+    ///
+    /// Requiring an [`Isolation`](socks5::Isolation) keeps code without one
+    /// from tagging a channel [`ConnectionUnlinkability`], and only an RNG
+    /// makes a fresh `Isolation`.
+    pub(crate) fn isolated(
+        stream: S,
+        decode: fn(TypedSlice<&[u8]>) -> Result<T, E>,
+        _isolation: &socks5::Isolation,
+    ) -> Self {
+        Self::tagged(stream, decode)
+    }
+}
+
+impl<S, const N: usize, P, T, E> Channel<S, N, P, T, E>
+where
+    S: AsyncRead + AsyncWrite,
+{
+    /// Wraps `stream` like [`Channel::new`], with privacy `P`.
+    fn tagged(stream: S, decode: fn(TypedSlice<&[u8]>) -> Result<T, E>) -> Self {
         let (read, write) = tokio::io::split(stream);
 
         Self {
@@ -357,7 +398,7 @@ mod tests {
     use proptest::prelude::*;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 
-    use super::{Channel, Reader, RecvError, SendError, Writer};
+    use super::{Channel, Reader, RecvError, SendError, Writer, to_message};
 
     const MAX: usize = 32;
 
@@ -372,10 +413,6 @@ mod tests {
             ty,
             value: payload.to_vec(),
         }
-    }
-
-    fn to_message(record: TypedSlice<&[u8]>) -> Result<TypedSlice<Vec<u8>>, Infallible> {
-        Ok(make_message(record.ty, record.value))
     }
 
     /// Returns a channel and the other end of its stream, which the test
