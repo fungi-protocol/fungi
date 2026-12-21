@@ -26,6 +26,11 @@ pub(crate) fn rng() -> StdRng {
     StdRng::seed_from_u64(0)
 }
 
+/// Returns the same onion service key every time.
+pub(crate) fn service_key() -> onion::ServiceKey {
+    onion::ServiceKey::random(&mut rng())
+}
+
 /// Awaits `future`, and panics after 5 seconds instead of waiting on a peer
 /// that never writes.
 pub(crate) async fn within<F: Future>(future: F) -> F::Output {

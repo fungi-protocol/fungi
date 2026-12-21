@@ -1209,14 +1209,18 @@ version = "0.0.0"
 dependencies = [
  "data-encoding",
  "fungi-transport",
+ "hmac 0.12.1",
  "proptest",
  "rand 0.10.3",
  "rand_core 0.10.1",
  "safelog",
+ "sha2 0.10.9",
  "thiserror 2.0.20",
  "tokio",
  "tor-hscrypto",
+ "tor-llcrypto",
  "tor-socksproto",
+ "zeroize",
 ]
 
 [[package]]
