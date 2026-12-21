@@ -192,10 +192,13 @@ mod tests {
 
     fn intent(start: SystemTime, sats: u64) -> Intent {
         Intent::new(
-            Outcome::OutputCreation(FixedPaymentInstructions {
-                script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
-                amount: Amount::from_sat(sats),
-            }),
+            Outcome::OnChainOperation(
+                FixedPaymentInstructions {
+                    script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
+                    amount: Amount::from_sat(sats),
+                }
+                .into(),
+            ),
             PayoffCurve::new(start, []).unwrap(),
         )
     }

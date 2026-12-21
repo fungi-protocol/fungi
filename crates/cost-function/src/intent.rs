@@ -4,7 +4,7 @@ use bitcoin::{Amount, OutPoint, ScriptBuf, TxOut};
 
 use crate::payoff::PayoffCurve;
 
-/// The required information for an output creation intent.
+/// A payment to a single output.
 ///
 /// Corresponds to just the on chain variant of `bitcoin-payment-instructions`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,12 +25,22 @@ pub struct OnChainOperation {
     pub created_outputs: Vec<TxOut>,
 }
 
+impl From<FixedPaymentInstructions> for OnChainOperation {
+    fn from(instructions: FixedPaymentInstructions) -> Self {
+        OnChainOperation {
+            spent_inputs: vec![],
+            created_outputs: vec![TxOut {
+                value: instructions.amount,
+                script_pubkey: instructions.script_pubkey,
+            }],
+        }
+    }
+}
+
 /// Something the user wants to happen, which can be realized in potentially more than
 /// one way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Pay someone under instructions they supplied, out of band.
-    OutputCreation(FixedPaymentInstructions),
     /// Spend some inputs and create some outputs.
     OnChainOperation(OnChainOperation),
 }
@@ -58,21 +68,14 @@ impl Intent {
 
     /// The outputs this intent creates.
     pub(crate) fn payment_outputs(&self) -> Vec<TxOut> {
-        match &self.inner {
-            Outcome::OutputCreation(instructions) => vec![TxOut {
-                value: instructions.amount,
-                script_pubkey: instructions.script_pubkey.clone(),
-            }],
-            Outcome::OnChainOperation(operation) => operation.created_outputs.clone(),
-        }
+        let Outcome::OnChainOperation(operation) = &self.inner;
+        operation.created_outputs.clone()
     }
 
     /// Inputs that have to be spent to satisfy the intent.
     pub(crate) fn must_spend_inputs(&self) -> &[OutPoint] {
-        match &self.inner {
-            Outcome::OutputCreation(_) => &[],
-            Outcome::OnChainOperation(operation) => &operation.spent_inputs,
-        }
+        let Outcome::OnChainOperation(operation) = &self.inner;
+        &operation.spent_inputs
     }
 }
 
@@ -102,19 +105,26 @@ mod tests {
     }
 
     #[test]
-    fn payment_instructions_carry_a_script_and_an_amount() {
-        let instructions = request();
-
-        assert_eq!(instructions.amount, Amount::from_sat(50_000));
-        assert_eq!(instructions.clone(), instructions);
+    fn payment_instructions_convert_into_an_operation_creating_their_output() {
+        assert_eq!(
+            OnChainOperation::from(request()),
+            OnChainOperation {
+                spent_inputs: vec![],
+                created_outputs: vec![TxOut {
+                    value: Amount::from_sat(50_000),
+                    script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
+                }],
+            }
+        );
     }
 
     #[test]
     fn an_intent_keeps_its_outcome_and_payoff_curve() {
         let start = SystemTime::now();
-        let intent = Intent::new(Outcome::OutputCreation(request()), single_peaked(start));
+        let outcome = Outcome::OnChainOperation(request().into());
+        let intent = Intent::new(outcome.clone(), single_peaked(start));
 
-        assert_eq!(intent.outcome(), &Outcome::OutputCreation(request()));
+        assert_eq!(intent.outcome(), &outcome);
         assert_eq!(intent.payoff_curve, single_peaked(start));
         assert_eq!(intent.clone(), intent);
     }
